@@ -44,7 +44,7 @@ use constant BODY_CAP => 262_144;    # 256 KiB (M2 acceptance)
 # life of the process and hands it to handle() per request.
 sub boot ($class, %opts) {
     die "axa: app_dir required\n" unless $opts{app_dir};
-    my $app = Amin::AXA::App->load($opts{app_dir});
+    my $app = Amin::AXA::App->load($opts{app_dir}, profile => $opts{profile});
     Amin::AXA::App->set_default($app);
     # The bundle's own filter code lives beside its declarations.  bin/axa
     # already puts $dir/filters on @INC; an embedding that calls boot() must

@@ -541,4 +541,47 @@ TEN
     }
 }
 
+# ── TR-AI.20: <ai:chat> streams a reply and reports the turn ───────────
+{
+    my $out = run_ai(<<'TEN');
+  <ai:provider id="stub" api="stub">
+    <ai:model id="amin-chat-7b" upstream="stub-chat" kind="chat">
+      <ai:chat>
+        <ai:system>You are Amin.</ai:system>
+        <ai:message role="user">first question</ai:message>
+        <ai:message role="assistant">first answer</ai:message>
+        <ai:message role="user">and now?</ai:message>
+      </ai:chat>
+    </ai:model>
+  </ai:provider>
+TEN
+    like($out, qr/<ai:stream[^>]*ai:channel="response"/,
+        'TR-AI.20: the reply is one response stream');
+    like($out, qr/\*\*stub reply\*\*/,
+        'TR-AI.20: streamed characters carry the reply');
+    like($out, qr/and now\?/,
+        'TR-AI.20: the latest user message is the turn');
+    like($out, qr/<ai:result[^>]*ai:kind="message"/,
+        'TR-AI.20: a finished turn is a message result');
+    like($out, qr/ai:model="amin-chat-7b"/,
+        'TR-AI.20: the result names the model');
+    like($out, qr/ai:chars="/,
+        'TR-AI.20: the result records how much arrived');
+}
+
+# ── TR-AI.21: an empty chat is refused, not sent ───────────────────────
+{
+    my $out = run_ai(<<'TEN');
+  <ai:provider id="stub" api="stub">
+    <ai:model id="amin-chat-7b" upstream="stub-chat" kind="chat">
+      <ai:chat/>
+    </ai:model>
+  </ai:provider>
+TEN
+    like($out, qr/<ai:result[^>]*ai:kind="error"/,
+        'TR-AI.21: an empty turn is an error result');
+    like($out, qr/carried no messages/,
+        'TR-AI.21: ... saying the turn was empty');
+}
+
 done_testing();

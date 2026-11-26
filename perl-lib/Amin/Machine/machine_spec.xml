@@ -305,6 +305,7 @@
   <filter class="Amin::Sandbox" position="middle" element="sandbox" namespace="http://projectamin.org/ns/2026/" />
   <filter class="Amin::Net::Fabric" position="middle" namespace="http://projectamin.org/ns/2026/" />
   <filter class="Amin::AI::Inference" position="middle" element="request" namespace="http://projectamin.org/ns/ai/1" />
+  <filter class="Amin::AI::Chat" position="middle" element="chat" namespace="http://projectamin.org/ns/ai/1" />
   <filter class="Amin::AI::Music" position="middle" element="music" namespace="http://projectamin.org/ns/ai/1" />
   <filter class="Amin::AI::Models" position="middle" element="models" namespace="http://projectamin.org/ns/ai/1" />
   <filter class="Amin::AI::Embed" position="middle" element="embed" namespace="http://projectamin.org/ns/ai/1" />
@@ -477,6 +478,23 @@
   <filter class="Amin::Filter::UI::Element::Visualizer" position="late" element="visualizer" namespace="http://projectamin.org/ns/ui/1" target="ios" />
   <filter class="Amin::Filter::UI::Element::Visualizer" position="late" element="visualizer" namespace="http://projectamin.org/ns/ui/1" target="android" />
   <filter class="Amin::Filter::UI::Element::Visualizer" position="late" element="visualizer" namespace="http://projectamin.org/ns/ui/1" target="html" />
+  <!-- ui:code / ui:diff / ui:output / ui:gate — the workspace construct.
+       code and output are leaves whose text is the body; diff is a container
+       whose text is a unified diff the target paints line by line; gate is a
+       container whose header names a pending action.  Same shape as player:
+       the profile carries neutral IR, the target owns presentation. -->
+  <filter class="Amin::Filter::UI::Element::Code" position="late" element="code" namespace="http://projectamin.org/ns/ui/1" target="ios" />
+  <filter class="Amin::Filter::UI::Element::Code" position="late" element="code" namespace="http://projectamin.org/ns/ui/1" target="android" />
+  <filter class="Amin::Filter::UI::Element::Code" position="late" element="code" namespace="http://projectamin.org/ns/ui/1" target="html" />
+  <filter class="Amin::Filter::UI::Element::Diff" position="late" element="diff" namespace="http://projectamin.org/ns/ui/1" target="ios" />
+  <filter class="Amin::Filter::UI::Element::Diff" position="late" element="diff" namespace="http://projectamin.org/ns/ui/1" target="android" />
+  <filter class="Amin::Filter::UI::Element::Diff" position="late" element="diff" namespace="http://projectamin.org/ns/ui/1" target="html" />
+  <filter class="Amin::Filter::UI::Element::Output" position="late" element="output" namespace="http://projectamin.org/ns/ui/1" target="ios" />
+  <filter class="Amin::Filter::UI::Element::Output" position="late" element="output" namespace="http://projectamin.org/ns/ui/1" target="android" />
+  <filter class="Amin::Filter::UI::Element::Output" position="late" element="output" namespace="http://projectamin.org/ns/ui/1" target="html" />
+  <filter class="Amin::Filter::UI::Element::Gate" position="late" element="gate" namespace="http://projectamin.org/ns/ui/1" target="ios" />
+  <filter class="Amin::Filter::UI::Element::Gate" position="late" element="gate" namespace="http://projectamin.org/ns/ui/1" target="android" />
+  <filter class="Amin::Filter::UI::Element::Gate" position="late" element="gate" namespace="http://projectamin.org/ns/ui/1" target="html" />
   <filter class="Amin::AI::Graph" position="late" namespace="http://projectamin.org/ns/ai/1" />
   <!-- document generation.  Element-scoped `late` candidate: spliced only
        while an amin:document flows.  The grammar is platform vocabulary, so it

@@ -7,7 +7,7 @@
 #                            rides along additively but never reaches the page, and
 #                            no markup is ever built from a string (§4.5).
 #
-# One IR, one more dialect: the same 38-element filter fleet + one Target::HTML.
+# One IR, one more dialect: the same 43-element filter fleet + one Target::HTML.
 use v5.38; use warnings; use utf8;
 use Test2::V0;
 use File::Basename qw(dirname);
@@ -311,5 +311,64 @@ my $rt = path($ROOT, 'perl-lib/Amin/UI/Target/HTML/runtimes/visualizer.js')->slu
 unlike($rt, qr/[<&]/, 'the runtime is XML-safe (script text carries no raw < or &)');
 is(eval { XML::LibXML->load_xml(string => $vh) ? 1 : 0 }, 1,
     'visualizer page is well-formed XML/XHTML');
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 9. ui:code / ui:output / ui:diff / ui:gate — the workspace construct.  Code
+#    and output are leaves whose text is the body; diff splits its text into
+#    per-line spans; gate draws a titled card whose state picks the accent.
+# ═══════════════════════════════════════════════════════════════════════════
+my $ws = Path::Tiny->tempfile(SUFFIX => '.xml');
+$ws->spew_utf8(<<'XML');
+<?xml version="1.0" encoding="UTF-8"?>
+<amin:profile xmlns:amin="http://projectamin.org/ns/2026/"
+              xmlns:ui="http://projectamin.org/ns/ui/1"
+              amin:id="io.projectamin.test.workspace" amin:version="0.1.0">
+  <ui:app title="Workspace" theme="soft-studio">
+    <ui:code lang="Rust" id="snippet">fn main() { println!("hi &amp; bye"); }</ui:code>
+    <ui:code lang="../../etc/passwd">plain</ui:code>
+    <ui:output state="err" id="run-out">error: boom</ui:output>
+    <ui:output>still going</ui:output>
+    <ui:diff file="src/main.rs" adds="3" dels="1">--- a/src/main.rs
++++ b/src/main.rs
+@@ -1 +1 @@
+-old
++new
+ ctx</ui:diff>
+    <ui:gate id="g1" title="Run tests" kind="exec" state="pending">
+      <ui:text>cargo test</ui:text>
+    </ui:gate>
+    <ui:gate title="Auto-approved" state="auto"/>
+  </ui:app>
+</amin:profile>
+XML
+my ($wsh, $rc9) = run_bin($amin, 'ui', "$ws", '--os=html');
+is($rc9, 0, 'workspace fixture renders');
+like($wsh, qr{<pre class="code"[^>]*data-lang="rust"[^>]*id="snippet">},
+    'ui:code → a pre labelled with its lowered language');
+like($wsh, qr{<code class="lang-rust">\s*fn main\(\) \{ println!\(&quot;hi &amp; bye&quot;\); \}</code>},
+    'the body is escaped and wrapped in a language code leaf');
+is(scalar(() = $wsh =~ /data-lang="rust"/g), 1, 'the language label appears once');
+like($wsh, qr{<pre\b[^>]*\bclass="code"(?![^>]*data-lang)[^>]*>\s*<code class="code">\s*plain</code>},
+    'a non-token language is dropped, falling back to the plain code class');
+like($wsh, qr{<pre\b[^>]*\bclass="output"[^>]*\bdata-state="err"[^>]*\bid="run-out">},
+    'ui:output carries its state and id');
+like($wsh, qr{<code class="output">\s*error: boom</code>}, 'the output body is its text');
+is(scalar(() = $wsh =~ /data-state="running"/g), 1, 'a missing state is running');
+like($wsh, qr{<div\b[^>]*\bclass="diff"[^>]*\bdata-adds="3"[^>]*\bdata-dels="1"[^>]*\bdata-file="src/main\.rs">},
+    'ui:diff carries its file and counts');
+is(scalar(() = $wsh =~ /<span class="dl d-meta">/g), 2, 'both file headers are metadata');
+like($wsh, qr{<span class="dl d-hunk">\s*@@ -1 \+1 @@</span>}, 'a hunk header is its own span');
+like($wsh, qr{<span class="dl d-del">\s*-old</span>}, 'a removal is a del span');
+like($wsh, qr{<span class="dl d-add">\s*\+new</span>}, 'an addition is an add span');
+like($wsh, qr{<span class="dl d-ctx">\s* ctx</span>}, 'a context line is a ctx span');
+like($wsh, qr{<article\b[^>]*\bclass="gate"[^>]*\bdata-gate="g1"[^>]*\bdata-state="pending"},
+    'ui:gate → an article keyed by its id');
+like($wsh, qr{<header>\s*<h2>\s*Run tests</h2>\s*<span class="badge">\s*exec</span>\s*</header>},
+    'the gate header names the action and its kind');
+like($wsh, qr{<span class="badge">\s*approval</span>}, 'a missing kind falls back to approval');
+is(scalar(() = $wsh =~ /data-state="auto"/g), 1, 'gate state passes through the closed set');
+unlike($wsh, qr/<ui:/, 'no ui: element reaches the page');
+is(eval { XML::LibXML->load_xml(string => $wsh) ? 1 : 0 }, 1,
+    'workspace page is well-formed XML/XHTML');
 
 done_testing;

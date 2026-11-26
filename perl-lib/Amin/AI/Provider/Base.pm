@@ -75,6 +75,115 @@ sub list_models ($self) {
 # offline stub returns 0 so tests never sleep).
 sub poll_delay ($self) { 1 }
 
+# ── chat turn ───────────────────────────────────────────────────────────
+# Text completion over the provider's chat surface.  `messages` is the whole
+# turn ([{ role => user|assistant|system, content => … }]); `on_text` receives
+# each streamed delta as it arrives.  The OpenAI-compatible shape is the base;
+# an adapter overrides path / headers / body / frame parsing (Anthropic).
+sub chat_path    ($self) { 'chat/completions' }
+sub chat_headers ($self) { $self->auth_headers({ 'Accept' => 'text/event-stream' }) }
+
+sub chat_body ($self, $req) {
+    return {
+        model    => ($self->{upstream} || $req->{model} || ''),
+        messages => [ map { { role => $_->{role}, content => $_->{content} } }
+                      @{ $req->{messages} || [] } ],
+        stream   => JSON::PP::true,
+    };
+}
+
+# One SSE frame → the text it carries ('' when it carries none).
+sub chat_text_frame ($self, $obj) {
+    my $ch = ref $obj->{choices} eq 'ARRAY' ? $obj->{choices}[0] : undef;
+    return '' unless ref $ch eq 'HASH';
+    my $d = ref $ch->{delta}   eq 'HASH' ? $ch->{delta}
+          : ref $ch->{message} eq 'HASH' ? $ch->{message} : {};
+    return defined $d->{content} && !ref $d->{content} ? $d->{content} : '';
+}
+
+# A non-SSE body (the server ignored stream:true) → its reply text.
+sub chat_text_body ($self, $obj) {
+    my $ch = ref $obj->{choices} eq 'ARRAY' ? $obj->{choices}[0] : undef;
+    return '' unless ref $ch eq 'HASH';
+    my $msg = ref $ch->{message} eq 'HASH' ? $ch->{message} : {};
+    return defined $msg->{content} && !ref $msg->{content} ? $msg->{content} : '';
+}
+
+# A refusal's reason: the decoded provider message, else the transport's.
+sub chat_error ($self, $raw, $res) {
+    my $obj = eval { JSON::PP->new->utf8->decode($raw // '') };
+    my $msg = ref $obj eq 'HASH' && ref $obj->{error} eq 'HASH' ? $obj->{error}{message}
+            : ref $obj eq 'HASH' && defined $obj->{error} && !ref $obj->{error} ? $obj->{error}
+            : $res->{reason} // 'provider request failed';
+    $msg = "HTTP $res->{status}: $msg" if $res->{status};
+    return _clean($msg, $self->{key});
+}
+
+sub chat ($self, %req) {
+    return { ok => 0, msg => 'provider needs base and key' } unless $self->has_hop;
+    my $model = $self->{upstream} || $req{model} || '';
+    return { ok => 0, msg => 'no model was chosen' } unless length $model;
+
+    my $url = $self->join_url($self->{base}, $self->chat_path);
+    my $body = $self->chat_body({ %req, model => $model });
+    my $payload = eval { JSON::PP->new->utf8->encode($body) };
+    return { ok => 0, msg => 'failed to encode chat request' } unless defined $payload;
+
+    my $on_text = $req{on_text};
+    my $st = { buf => '', raw => '', text => '', err => '' };
+    my $res = eval {
+        $self->ua->post($url, {
+            headers       => $self->chat_headers,
+            content       => $payload,
+            data_callback => sub ($chunk, $r) {
+                $st->{raw} .= $chunk // '';
+                $st->{buf} .= $chunk // '';
+                while ($st->{buf} =~ s/^([^\n]*)\n//) {
+                    my $line = $1;
+                    $line =~ s/\r$//;
+                    next unless $line =~ s/^data:\s?//;
+                    next if $line eq '[DONE]';
+                    my $obj = eval { JSON::PP->new->utf8->decode($line) };
+                    next unless ref $obj eq 'HASH';
+                    if (ref $obj->{error} eq 'HASH') {
+                        $st->{err} ||= $obj->{error}{message};
+                        next;
+                    }
+                    my $t = $self->chat_text_frame($obj);
+                    next unless length $t;
+                    $st->{text} .= $t;
+                    $on_text->($t, $st->{text}) if $on_text;
+                }
+            },
+        });
+    };
+    return { ok => 0, msg => _clean($@ // 'provider request failed', $self->{key}) }
+        if !$res || $@;
+
+    # A server that ignored stream:true answers in one JSON body.
+    my $raw = $res->{content} // '';
+    $raw = $st->{raw} if !length $raw && length $st->{raw};
+    if (!length $st->{text} && length $raw && $raw =~ /\A\s*[\[\{]/) {
+        my $obj = eval { JSON::PP->new->utf8->decode($raw) };
+        if (ref $obj eq 'HASH') {
+            if (!$res->{success}) {
+                return { ok => 0, msg => $self->chat_error($raw, $res), status => $res->{status} };
+            }
+            $st->{text} = $self->chat_text_body($obj) if !length $st->{text};
+        }
+    }
+    if (!$res->{success} && !length $st->{text}) {
+        return { ok => 0, msg => length $st->{err}
+            ? _clean($st->{err}, $self->{key}) : $self->chat_error($raw, $res),
+            status => $res->{status} };
+    }
+    if (!length $st->{text}) {
+        return { ok => 0, msg => length $st->{err}
+            ? _clean($st->{err}, $self->{key}) : 'provider returned no text' };
+    }
+    return { ok => 1, text => $st->{text}, model => $model };
+}
+
 # ── HTTP helpers ────────────────────────────────────────────────────────
 sub ua ($self) {
     return $UA if $UA;

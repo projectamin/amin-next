@@ -76,12 +76,14 @@ sub on_article_close ($self, $el) {
     }
 
     my $pid    = $bind->{provider} // '';
-    my $models = _music_models($res->{obj});
-    $self->_emit_catalog($pid, $bind->{base} // '', $models);
+    my $kind   = lc($self->_attr($el, 'kind') // '');
+    $kind = 'music' unless length $kind;
+    my $models = $kind eq 'chat' ? _chat_models($res->{obj}) : _music_models($res->{obj});
+    $self->_emit_catalog($pid, $bind->{base} // '', $models, $kind);
 
     for my $m (@$models) {
         Amin::AI::ModelRegistry->register_model($m->{id},
-            kind     => 'music',
+            kind     => $kind,
             provider => length $pid ? $pid : 'stub',
             upstream => $m->{id},
         );
@@ -131,6 +133,43 @@ sub _music_models ($obj) {
         push @out, { id => $m->{id}, name => $m->{name} };
     }
     return \@out;
+}
+
+# The workspace's picker: entities that take text and answer with text.  The
+# exclusions are identity first (`*-embedding`, `whisper`, `dall-e`, music and
+# video models) and a declared output that never names text stops the rest.
+sub _chat_models ($obj) {
+    my @out;
+    for my $m (@{ _entries($obj) }) {
+        next unless _is_chat($m);
+        push @out, { id => $m->{id}, name => $m->{name} };
+    }
+    return \@out;
+}
+
+sub _is_chat ($m) {
+    my $e   = $m->{entry} // {};
+    my $id  = lc($m->{id}   // '');
+    my $nm  = lc($m->{name} // '');
+    my $cap = lc join ' ',
+        _flat($e->{capabilities}), _flat($e->{kind}), _flat($e->{type}),
+        _flat($e->{tags}), _flat($e->{category});
+    my $identity = "$id $nm $cap";
+    return 0 if $identity =~ /\b(?:embeddings?|embed|rerank\w*|whisper\w*|tts|
+        text[-\s]to[-\s]speech|speech|transcri\w*|audio|music|song|video|image|
+        dall[-\s]?e|stable[-\s]?diffusion|flux|moderation)\b/x;
+
+    my $out = lc _flat($e->{output_modalities});
+    my $arch = $e->{architecture};
+    if (ref $arch eq 'HASH' && defined $arch->{output_modalities}) {
+        $out .= ' ' . lc _flat($arch->{output_modalities});
+    }
+    elsif (ref $arch eq 'HASH' && defined $arch->{modality}
+            && !ref $arch->{modality} && $arch->{modality} =~ /->\s*(.+)\z/) {
+        $out .= ' ' . lc $1;
+    }
+    return 0 if length $out && $out !~ /\btext\b/;
+    return 1;
 }
 
 # Capability metadata first; identity keywords only when the catalog is silent.
@@ -206,7 +245,7 @@ sub _flat ($v) {
     return '';
 }
 
-sub _emit_catalog ($self, $provider, $base, $models) {
+sub _emit_catalog ($self, $provider, $base, $models, $kind = 'music') {
     my $h = $self->Handler or return;
     my $AI = AI_NS();
     my %at = (
@@ -223,7 +262,7 @@ sub _emit_catalog ($self, $provider, $base, $models) {
             _ai_attr('id',       $m->{id}),
             _ai_attr('name',     $m->{name} // ''),
             _ai_attr('upstream', $m->{id}),
-            _ai_attr('kind',     'music'),
+            _ai_attr('kind',     $kind),
             _ai_attr('provider', $provider),
         );
         $h->start_element({

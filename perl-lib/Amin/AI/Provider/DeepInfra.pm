@@ -14,5 +14,6 @@ sub poll_path   ($self) { 'v1/inference/%s/%s' }
 # The task API base is https://api.deepinfra.com; its model list is exposed on
 # the OpenAI-compatible surface.
 sub models_path  ($self) { 'v1/openai/models' }
+sub chat_path    ($self) { 'v1/openai/chat/completions' }
 
 1;

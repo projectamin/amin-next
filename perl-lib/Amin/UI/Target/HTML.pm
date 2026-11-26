@@ -226,6 +226,15 @@ JS
 # escaping as every other attribute.
 sub _id ($self, $id) { length($id // '') ? (id => $id) : () }
 
+# Small closed vocabularies on the new process kinds: an unknown state is the
+# neutral one, never an error (the profile is display intent, not control).
+sub _state ($self, $s) {
+    return $s =~ /\A(?:running|ok|err)\z/ ? $s : 'running';
+}
+sub _gate_state ($self, $s) {
+    return $s =~ /\A(?:pending|approved|denied|auto)\z/ ? $s : 'pending';
+}
+
 # open: push a frame carrying the tags to close, then emit the opening events.
 # A void element (img, input) closes itself and has no content.
 sub open ($self, $k, $a, $h) {
@@ -341,6 +350,51 @@ sub open ($self, $k, $a, $h) {
         $f->{closes} = ['canvas'];
         $f->{leaf}   = 1;
     }
+    elsif ($k eq 'code' || $k eq 'output') {
+        # Source and process output are the same shape — a pre holding one code
+        # leaf — but carry different intent, so the page styles them apart.
+        my $lang = $self->attr($a, 'lang');
+        $lang = $lang =~ /\A[A-Za-z0-9+#._-]{1,24}\z/ ? lc $lang : ''
+            if $k eq 'code';
+        my @at = ($k eq 'code'
+            ? (class => 'code', (length $lang ? ('data-lang' => $lang) : ()))
+            : (class => 'output', 'data-state' => $self->_state($self->attr($a, 'state'))));
+        $self->_start($h, 'pre', @at, @id);
+        $self->_start($h, 'code', class => (length $lang ? "lang-$lang" : $k));
+        $f->{closes} = ['code', 'pre'];
+        $f->{leaf}   = 1;
+    }
+    elsif ($k eq 'diff') {
+        # A unified diff: the text is one blob, the projection splits it into
+        # per-line spans so additions, removals and hunk headers read apart.
+        my $adds = $self->attr($a, 'adds');
+        my $dels = $self->attr($a, 'dels');
+        my @at = (
+            class     => 'diff',
+            'data-file' => $self->attr($a, 'file') || $title,
+            'data-adds' => ($adds =~ /\A\d{1,7}\z/ ? $adds : ''),
+            'data-dels' => ($dels =~ /\A\d{1,7}\z/ ? $dels : ''),
+        );
+        $self->_start($h, 'div', @at, @id);
+        $f->{closes} = ['div'];
+    }
+    elsif ($k eq 'gate') {
+        # An approval gate: a titled card whose children are the decision — the
+        # page draws it as pending until an action swaps its state.
+        my $gid = $self->attr($a, 'id');
+        $self->_start($h, 'article',
+            class      => 'gate',
+            'data-gate'  => $gid,
+            'data-state' => $self->_gate_state($self->attr($a, 'state')),
+            @id);
+        $self->_start($h, 'header');
+        $self->_inline($h, 'h2', $title);
+        $self->_start($h, 'span', class => 'badge');
+        $self->_text($h, $self->attr($a, 'kind') || 'approval');
+        $self->_end($h, 'span');
+        $self->_end($h, 'header');
+        $f->{closes} = ['article'];
+    }
     elsif ($k eq 'searchable') {
         $self->_start($h, 'input', type => 'search', @id);
     }
@@ -428,9 +482,33 @@ sub open ($self, $k, $a, $h) {
 sub close ($self, $k, $h) {
     my $f = pop @{ $self->stack } or return $self;
     return $self unless $h;
-    $self->_text($h, $f->{text}) if $f->{leaf};
+    if (($f->{kind} // '') eq 'diff') {
+        $self->_diff_lines($h, $f->{text});
+    }
+    else {
+        $self->_text($h, $f->{text}) if $f->{leaf};
+    }
     $self->_end($h, $_) for reverse $f->{closes}->@*;
     return $self;
+}
+
+# One span per diff line.  `+++`/`---` are file headers, `@@` a hunk, a single
+# leading + or - is an addition or removal; everything else is context.
+sub _diff_lines ($self, $h, $text) {
+    my @lines = split /\n/, ($text // ''), -1;
+    pop @lines if @lines && $lines[-1] eq '';
+    for my $line (@lines) {
+        my $cls =
+              $line =~ /\A(?:---|\+\+\+)/ ? 'd-meta'
+            : $line =~ /\A@@/             ? 'd-hunk'
+            : $line =~ /\A\+/             ? 'd-add'
+            : $line =~ /\A-/              ? 'd-del'
+            :                               'd-ctx';
+        $self->_start($h, 'span', class => "dl $cls");
+        $self->_text($h, $line);
+        $self->_end($h, 'span');
+    }
+    return;
 }
 
 # ── XHTML event helpers (the twin of Amin::Example::Shop's _start/_end/_text) ──

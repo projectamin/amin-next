@@ -445,6 +445,42 @@ fn vis_mode(a: &Attrs) -> &'static str {
     }
 }
 
+/// `ui:output state` — `running`, `ok` or `err`; anything else is `running`.
+fn output_state(a: &Attrs) -> &'static str {
+    match attr(a, "state") {
+        "ok" => "ok",
+        "err" => "err",
+        _ => "running",
+    }
+}
+
+/// `ui:gate state` — `pending`, `approved`, `denied` or `auto`.
+fn gate_state(a: &Attrs) -> &'static str {
+    match attr(a, "state") {
+        "approved" => "approved",
+        "denied" => "denied",
+        "auto" => "auto",
+        _ => "pending",
+    }
+}
+
+/// `ui:code lang` — lowered when it is a short bare token (Perl's
+/// `\A[A-Za-z0-9+#._-]{1,24}\z`), empty otherwise so the class falls back.
+fn code_lang(a: &Attrs) -> String {
+    let raw = attr(a, "lang");
+    let ok = (1..=24).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'#' | b'.' | b'_' | b'-'));
+    if ok { raw.to_ascii_lowercase() } else { String::new() }
+}
+
+/// `ui:diff adds`/`dels` — Perl keeps the raw string only for `\A\d{1,7}\z`.
+fn diff_count(raw: &str) -> &str {
+    let digits = (1..=7).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_digit());
+    if digits { raw } else { "" }
+}
+
 /// `ui:field type=multiline lines=N` — Perl keeps the raw string when it is
 /// `\A\d{1,2}\z` and numerically positive, else the default row count.
 fn textarea_rows(a: &Attrs) -> String {
@@ -725,6 +761,79 @@ impl HtmlTarget {
                 f.closes = vec!["canvas".to_string()];
                 f.leaf = true;
             }
+            "code" | "output" => {
+                // Source and process output are the same shape — a pre holding
+                // one code leaf — but carry different intent, so the page
+                // styles them apart.  `lang` is honoured only on `code`.
+                let lang = if kind == "code" { code_lang(a) } else { String::new() };
+                let at = if kind == "code" {
+                    let mut at = vec![("class", "code")];
+                    if !lang.is_empty() {
+                        at.push(("data-lang", lang.as_str()));
+                    }
+                    with_id(at, a)
+                } else {
+                    with_id(
+                        vec![("class", "output"), ("data-state", output_state(a))],
+                        a,
+                    )
+                };
+                h.xhtml_start("pre", &at)?;
+                let cls = if lang.is_empty() {
+                    kind.to_string()
+                } else {
+                    format!("lang-{lang}")
+                };
+                h.xhtml_start("code", &[("class", cls.as_str())])?;
+                f.closes = vec!["code".to_string(), "pre".to_string()];
+                f.leaf = true;
+            }
+            "diff" => {
+                // A unified diff: the text is one blob, the projection splits
+                // it into per-line spans on close.
+                let file_attr = attr(a, "file");
+                // Perl's `||`: an empty or "0" file falls back to the title.
+                let file = if file_attr.is_empty() || file_attr == "0" {
+                    title.as_str()
+                } else {
+                    file_attr
+                };
+                let at = with_id(
+                    vec![
+                        ("class", "diff"),
+                        ("data-file", file),
+                        ("data-adds", diff_count(attr(a, "adds"))),
+                        ("data-dels", diff_count(attr(a, "dels"))),
+                    ],
+                    a,
+                );
+                h.xhtml_start("div", &at)?;
+                f.closes = vec!["div".to_string()];
+            }
+            "gate" => {
+                // An approval gate: a titled card whose children are the
+                // decision; the state picks the accent.
+                let badge = {
+                    let k = attr(a, "kind");
+                    if k.is_empty() { "approval" } else { k }
+                };
+                let at = with_id(
+                    vec![
+                        ("class", "gate"),
+                        ("data-gate", attr(a, "id")),
+                        ("data-state", gate_state(a)),
+                    ],
+                    a,
+                );
+                h.xhtml_start("article", &at)?;
+                h.xhtml_start("header", &[])?;
+                inline(h, "h2", &title)?;
+                h.xhtml_start("span", &[("class", "badge")])?;
+                h.text(badge)?;
+                h.xhtml_end("span")?;
+                h.xhtml_end("header")?;
+                f.closes = vec!["article".to_string()];
+            }
             "searchable" => {
                 h.xhtml_start("input", &with_id(vec![("type", "search")], a))?;
             }
@@ -846,7 +955,9 @@ impl HtmlTarget {
             Some(f) => f,
             None => return Ok(()),
         };
-        if f.leaf {
+        if f.kind == "diff" {
+            diff_lines(h, &f.text)?;
+        } else if f.leaf {
             h.text(&f.text)?;
         }
         for name in f.closes.iter().rev() {
@@ -854,6 +965,33 @@ impl HtmlTarget {
         }
         Ok(())
     }
+}
+
+/// One span per unified-diff line.  `+++`/`---` are file headers, `@@` a hunk,
+/// a single leading `+`/`-` an addition/removal; the rest is context.
+fn diff_lines(h: &mut HtmlSerializer, text: &str) -> Result<(), SaxError> {
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if lines.last() == Some(&"") {
+        lines.pop();
+    }
+    for line in lines {
+        let cls = if line.starts_with("---") || line.starts_with("+++") {
+            "d-meta"
+        } else if line.starts_with("@@") {
+            "d-hunk"
+        } else if line.starts_with('+') {
+            "d-add"
+        } else if line.starts_with('-') {
+            "d-del"
+        } else {
+            "d-ctx"
+        };
+        let class = format!("dl {cls}");
+        h.xhtml_start("span", &[("class", class.as_str())])?;
+        h.text(line)?;
+        h.xhtml_end("span")?;
+    }
+    Ok(())
 }
 
 /// `start / text / end` for a small inline element (a heading, a link label).
@@ -963,6 +1101,55 @@ mod tests {
             r#"<canvas aria-hidden="true" data-axa-eq="1" data-bars="24" data-mode="wave" id="take-eq">"#
         ));
         assert!(out.contains("</canvas>\n</figure>"));
+    }
+
+    #[test]
+    fn workspace_kinds_project_code_output_diff_and_gate() {
+        let mut h = HtmlSerializer::new();
+        let mut t = HtmlTarget::new();
+
+        let mut code = one("lang", "Rust");
+        code.insert("{}id".to_string(), "snippet".to_string());
+        t.open("code", &code, &mut h).unwrap();
+        t.text("fn main() {}");
+        t.close("code", &mut h).unwrap();
+
+        let mut out = one("state", "err");
+        out.insert("{}id".to_string(), "run-out".to_string());
+        t.open("output", &out, &mut h).unwrap();
+        t.text("error: boom");
+        t.close("output", &mut h).unwrap();
+
+        let mut d = one("file", "src/main.rs");
+        d.insert("{}adds".to_string(), "3".to_string());
+        d.insert("{}dels".to_string(), "1".to_string());
+        t.open("diff", &d, &mut h).unwrap();
+        t.text("--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-old\n+new\n ctx\n");
+        t.close("diff", &mut h).unwrap();
+
+        let mut g = one("title", "Run tests");
+        g.insert("{}id".to_string(), "g1".to_string());
+        g.insert("{}kind".to_string(), "exec".to_string());
+        t.open("gate", &g, &mut h).unwrap();
+        t.close("gate", &mut h).unwrap();
+
+        let out = h.into_output();
+        assert!(out.contains(r#"<pre class="code" data-lang="rust" id="snippet">"#));
+        assert!(out.contains(r#"<code class="lang-rust">"#));
+        assert!(out.contains(r#"<pre class="output" data-state="err" id="run-out">"#));
+        assert!(out.contains(r#"<code class="output">"#));
+        assert!(out.contains(
+            r#"<div class="diff" data-adds="3" data-dels="1" data-file="src/main.rs">"#
+        ));
+        assert_eq!(out.matches(r#"class="dl d-meta""#).count(), 2);
+        assert!(out.contains(r#"<span class="dl d-hunk">"#));
+        assert_eq!(out.matches(r#"class="dl d-add""#).count(), 1);
+        assert_eq!(out.matches(r#"class="dl d-del""#).count(), 1);
+        assert_eq!(out.matches(r#"class="dl d-ctx""#).count(), 1);
+        assert!(out.contains(
+            r#"<article class="gate" data-gate="g1" data-state="pending" id="g1">"#
+        ));
+        assert!(out.contains(r#"<span class="badge">"#));
     }
 
     // `ui:id` is generic: a later swap or an anchor addresses the element by

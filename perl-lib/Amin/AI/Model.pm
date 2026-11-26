@@ -47,7 +47,7 @@ my %HOP_ON_MODEL = map { $_ => 1 }
 
 # Action elements: the leaves that consume a binding.  Each start clears the
 # per-action inject latch so a denied sibling never poisons the next action.
-my %ACTION = map { $_ => 1 } qw(request embed music models query);
+my %ACTION = map { $_ => 1 } qw(request embed music chat models query);
 
 {
     my @STACK;          # lexical scopes: { kind, binding, denied, reason }

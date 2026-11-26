@@ -38,8 +38,8 @@ is($late->[1], 'Amin::Filter::UI::Guard',
 is($late->[-2], 'Amin::AI::Graph', 'spec late idx -2 = AI::Graph');
 is($late->[-1], 'Amin::Content::Document',
     'spec late idx -1 = Content::Document (appended after the ui: region)');
-is(scalar($late->@*), 121,
-    'spec late = Map::Topology + UI::Guard + 39×3 ui: element filters + AI::Graph'
+is(scalar($late->@*), 133,
+    'spec late = Map::Topology + UI::Guard + 43×3 ui: element filters + AI::Graph'
     . ' + Content::Document');
 {
     my @el = @$late[2 .. $#$late - 2];
@@ -50,9 +50,9 @@ is(scalar($late->@*), 121,
         next unless $f->{class} =~ /^Amin::Filter::UI::Element::/;
         $target{ $f->{meta}{target} // '' }++;
     }
-    is($target{ios}, 39, 'late declares 39 ios element candidates');
-    is($target{android}, 39, 'late declares 39 android element candidates');
-    is($target{html}, 39, 'late declares 39 html element candidates');
+    is($target{ios}, 43, 'late declares 43 ios element candidates');
+    is($target{android}, 43, 'late declares 43 android element candidates');
+    is($target{html}, 43, 'late declares 43 html element candidates');
     is(scalar(keys %target), 3,
         'ui: element filters are target-scoped only (ios/android/html) — a neutral host splices none');
 }
@@ -71,12 +71,13 @@ is($by_pos{middle}[3]{class},  'Amin::Command::Autoconf',  'spec middle idx 3 = 
 is($by_pos{middle}[4]{class},  'Amin::Command::Automake',  'spec middle idx 4 = Automake');
 is($by_pos{middle}[5]{class},  'Amin::Command::Autoreconf','spec middle idx 5 = Autoreconf');
 my $last = $#{$by_pos{middle}};
-is($by_pos{middle}[$last-13]{class}, 'Amin::Command::Exec',    'spec middle idx -14 = Exec');
-is($by_pos{middle}[$last-12]{class}, 'Amin::Command::Spawn',   'spec middle idx -13 = Spawn');
-is($by_pos{middle}[$last-11]{class}, 'Amin::Command::Signal',  'spec middle idx -12 = Signal');
-is($by_pos{middle}[$last-10]{class}, 'Amin::Sandbox',          'spec middle idx -11 = Sandbox (AC-NF-1 ordering)');
-is($by_pos{middle}[$last-9]{class},  'Amin::Net::Fabric',      'spec middle idx -10 = Net::Fabric');
-is($by_pos{middle}[$last-8]{class},  'Amin::AI::Inference',    'spec middle idx -9 = AI::Inference');
+is($by_pos{middle}[$last-14]{class}, 'Amin::Command::Exec',    'spec middle idx -15 = Exec');
+is($by_pos{middle}[$last-13]{class}, 'Amin::Command::Spawn',   'spec middle idx -14 = Spawn');
+is($by_pos{middle}[$last-12]{class}, 'Amin::Command::Signal',  'spec middle idx -13 = Signal');
+is($by_pos{middle}[$last-11]{class}, 'Amin::Sandbox',          'spec middle idx -12 = Sandbox (AC-NF-1 ordering)');
+is($by_pos{middle}[$last-10]{class}, 'Amin::Net::Fabric',      'spec middle idx -11 = Net::Fabric');
+is($by_pos{middle}[$last-9]{class},  'Amin::AI::Inference',    'spec middle idx -10 = AI::Inference');
+is($by_pos{middle}[$last-8]{class},  'Amin::AI::Chat',         'spec middle idx -9 = AI::Chat (one turn; after Inference)');
 is($by_pos{middle}[$last-7]{class},  'Amin::AI::Music',        'spec middle idx -8 = AI::Music (Suno-like generation)');
 is($by_pos{middle}[$last-6]{class},  'Amin::AI::Models',       'spec middle idx -7 = AI::Models (discovery: provider catalog)');
 is($by_pos{middle}[$last-5]{class},  'Amin::AI::Embed',        'spec middle idx -6 = AI::Embed (RAG memory ingest)');
@@ -89,8 +90,8 @@ is($by_pos{middle}[$last-1]{class},  'Amin::Filter::Crypto::Prekey',
     'spec middle idx -2 = sec::Prekey (responder role; element=prekey)');
 is($by_pos{middle}[$last]{class},   'Amin::Filter::Storage::Bitcache',
     'spec middle idx -1 = Bitcache (innermost of middle array; spec-declared)');
-is(scalar($by_pos{middle}->@*), 284,
-    'spec middle position count = 284 (268 commands incl. Download + UCC::Sales/UCC::Instruments + Exec/Spawn/Signal + Sandbox/Net + AI::Inference/Music/Models/Embed/Memory + sec::RatchetOpen/sec::Prekey×2 + Bitcache)');
+is(scalar($by_pos{middle}->@*), 285,
+    'spec middle position count = 285 (268 commands incl. Download + UCC::Sales/UCC::Instruments + Exec/Spawn/Signal + Sandbox/Net + AI::Inference/Chat/Music/Models/Embed/Memory + sec::RatchetOpen/sec::Prekey×2 + Bitcache)');
 
 is($by_pos{begin}[0]{class}, 'Amin::Auth::ZCap',
     'spec begin idx 0 = Auth::ZCap (outermost, fires first auth boundary)');

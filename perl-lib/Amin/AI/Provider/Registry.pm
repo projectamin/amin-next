@@ -13,6 +13,7 @@ use v5.38; use warnings; use utf8; use experimental 'signatures';
 my %DEFAULT = (
     openai        => 'Amin::AI::Provider::OpenAICompat',
     openai_compat => 'Amin::AI::Provider::OpenAICompat',
+    anthropic     => 'Amin::AI::Provider::Anthropic',
     openrouter    => 'Amin::AI::Provider::OpenRouter',
     deepinfra     => 'Amin::AI::Provider::DeepInfra',
     stub          => 'Amin::AI::Provider::Stub',

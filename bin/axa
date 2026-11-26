@@ -16,15 +16,20 @@ binmode STDERR, ':encoding(UTF-8)';
 our $VERSION = '3.0.0-bootstrap';
 
 # axa: serve an AXA app bundle.  The bundle is a directory holding axa.xml (the
-# routes and actions), machine_spec.xml (the explicit Amin+app filter contract),
-# and optionally filters/ (their code).  AXA loads only the explicit machine spec;
-# it does not auto-discover or merge specs.
+# routes and actions), one or more machine specs (the explicit Amin+app filter
+# contract), and optionally filters/ (their code).  AXA loads only the explicit
+# machine spec; it does not auto-discover or merge specs.
+#
+# One bundle may ship several products.  --profile picks which one this process
+# serves: it selects the declarations in axa.xml that carry that profile (or
+# none) and, by default, the spec machine_spec.<profile>.xml.  The full app is
+# `ai` (spec machine_spec.xml); `music` is the music-only surface.
 
 # Default to `localhost` (both loopback families), not a bare IPv4 literal:
 # localhost resolves ::1 first, so a v4-only listener stalls browsers.
 my $LISTEN = 'localhost:8787';
 my ($WORKERS, $READ_TIMEOUT) = (4, 2);
-my ($MACHINE_SPEC, $STORE, @INC_EXTRA);
+my ($MACHINE_SPEC, $STORE, $PROFILE, @INC_EXTRA);
 
 sub usage ($exit = 2) {
     say STDERR <<"USAGE";
@@ -35,9 +40,13 @@ Usage: $0 [options] [<app>]
                         (e.g. its machine_spec.xml) names the bundle too.
 
   -m, --machine-spec F  explicit machine spec (path or file:// URL).  Default:
-                        <app>/machine_spec.xml.  The spec should declare required
-                        Amin core filters (e.g. <amin:include spec="amin-core"/>)
-                        and app filters.
+                        <app>/machine_spec.<profile>.xml when it exists, else
+                        <app>/machine_spec.xml for profile `ai`.  The spec should
+                        declare required Amin core filters (e.g.
+                        <amin:include spec="amin-core"/>) and app filters.
+  -p, --profile NAME    the product this process serves (default: \$AMIN_APP_PROFILE,
+                        else `ai`).  Only routes/actions that name this profile or
+                        none are served.
   -I, --inc DIR         prepend DIR to \@INC (repeatable).  <app>/filters is added
                         automatically when it exists.
   -l, --listen H:P      bind address (default $LISTEN)
@@ -50,6 +59,7 @@ USAGE
 
 GetOptions(
     'machine-spec|m=s' => \$MACHINE_SPEC,
+    'profile|p=s'      => \$PROFILE,
     'inc|I=s@'         => \@INC_EXTRA,
     'listen|l=s'       => \$LISTEN,
     'workers|w=i'      => \$WORKERS,
@@ -97,13 +107,29 @@ require Amin::Log::Standard;
 my $db    = $STORE // $ENV{AXA_STORE} // "$dir/axa-store.sqlite";
 my $store = Amin::AXA::Store::SQLite->new(path => $db);
 
+# The profile is one process, one product.  It gates axa.xml's declarations and
+# selects the default spec; page filters read it from Amin::AXA::App->default.
+# The environment mirrors it so a filter that dispatches a child process can
+# pass the same product down without a second flag.
+my $profile = $PROFILE // $ENV{AMIN_APP_PROFILE} // 'ai';
+$profile =~ /\A[a-z0-9][a-z0-9_-]{0,31}\z/
+    or die "--profile must be [a-z0-9][a-z0-9_-]{0,31}\n";
+$ENV{AMIN_APP_PROFILE} = $profile;
+
 # Boot once (plan §4.8): spec parse, bundle load, warm-up chain build.
 # stream => 1: the response goes to the socket as elements are generated.
-my $spec_path = $MACHINE_SPEC // "$dir/machine_spec.xml";
--f $spec_path or die "No machine spec found: $spec_path\n"
-    . "Pass --machine-spec explicitly, or add machine_spec.xml to the app bundle.\n";
+my $spec_path = $MACHINE_SPEC;
+if (!defined $spec_path) {
+    my $own = "$dir/machine_spec.$profile.xml";
+    $spec_path = -f $own ? $own
+               : $profile eq 'ai' && -f "$dir/machine_spec.xml" ? "$dir/machine_spec.xml"
+               : undef;
+}
+-f ($spec_path // '') or die "No machine spec found for profile '$profile': "
+    . ($spec_path // "$dir/machine_spec.$profile.xml") . "\n"
+    . "Pass --machine-spec explicitly, or add machine_spec.$profile.xml to the app bundle.\n";
 my $ctx = Amin::AXA::HTTP->boot(
-    app_dir => $dir, store => $store, stream => 1,
+    app_dir => $dir, store => $store, stream => 1, profile => $profile,
     machine_spec_path => $spec_path,
 );
 my $serve = Amin::AXA::Serve->new(
