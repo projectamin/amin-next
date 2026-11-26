@@ -584,4 +584,188 @@ TEN
         'TR-AI.21: ... saying the turn was empty');
 }
 
+# ── TR-AI.22: streamed OpenAI tool_calls become one ai:call ────────────
+{
+    require Amin::AI::Inference;
+    my @frames = (
+        { choices => [ { delta => { tool_calls => [ {
+            index => 0, id => 'call_1', type => 'function',
+            function => { name => 'read', arguments => '{"pa' } } ] } } ] },
+        { choices => [ { delta => { tool_calls => [ {
+            index => 0, function => { arguments => 'th":"notes.txt"}' } } ] } } ] },
+    );
+    my $ua = FakeAminAIUA->new(
+        sse => [ map { 'data: ' . JSON::PP->new->utf8->encode($_) . "\n" } @frames ],
+    );
+    {
+        local $Amin::AI::Inference::UA   = $ua;
+        local $Amin::AI::Provider::Base::UA = $ua;
+        my $out = run_ai(<<'TEN');
+  <ai:provider id="openai" base="http://127.0.0.1:9/v1" key="sk-test">
+    <ai:model id="amin-chat-7b" upstream="gpt-4o-mini" kind="chat">
+      <ai:chat>
+        <ai:tools>
+          <ai:tool name="read" description="Read a file." schema='{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}'/>
+        </ai:tools>
+        <ai:message role="user">read notes</ai:message>
+      </ai:chat>
+    </ai:model>
+  </ai:provider>
+TEN
+        like($out, qr/<ai:result[^>]*ai:kind="message"/,
+            'TR-AI.22: a tool turn is still a message result');
+        like($out, qr/<ai:call[^>]*ai:name="read"/,
+            'TR-AI.22: the call is named');
+        like($out, qr/<ai:call[^>]*ai:id="call_1"/,
+            'TR-AI.22: ... with the provider id the tool result must answer');
+        like($out, qr/\{&quot;path&quot;:&quot;notes\.txt&quot;\}/,
+            'TR-AI.22: the stitched argument fragments are the call body');
+
+        my $req = JSON::PP::decode_json($ua->{last}{content});
+        is($req->{tools}[0]{type}, 'function',
+            'TR-AI.22: tools use the OpenAI function envelope');
+        is($req->{tools}[0]{function}{name}, 'read',
+            'TR-AI.22: ... naming the tool');
+        is($req->{tools}[0]{function}{parameters}{properties}{path}{type}, 'string',
+            'TR-AI.22: ... with the declared schema');
+    }
+}
+
+# ── TR-AI.23: Anthropic tool_use blocks become one ai:call ─────────────
+{
+    require Amin::AI::Inference;
+    my @frames = (
+        { type => 'content_block_start', index => 0,
+          content_block => { type => 'tool_use', id => 'toolu_1', name => 'exec' } },
+        { type => 'content_block_delta', index => 0,
+          delta => { type => 'input_json_delta', partial_json => '{"argv":["ls"]}' } },
+        { type => 'content_block_stop', index => 0 },
+    );
+    my $ua = FakeAminAIUA->new(
+        sse => [ map { 'data: ' . JSON::PP->new->utf8->encode($_) . "\n" } @frames ],
+    );
+    {
+        local $Amin::AI::Inference::UA   = $ua;
+        local $Amin::AI::Provider::Base::UA = $ua;
+        my $out = run_ai(<<'TEN');
+  <ai:provider id="anthropic" api="anthropic" base="https://api.anthropic.com" key="sk-ant-test">
+    <ai:model id="amin-chat-anthropic" upstream="claude-sonnet-4-5" kind="chat">
+      <ai:chat>
+        <ai:tools>
+          <ai:tool name="exec" description="Run a command." schema='{"type":"object","properties":{"argv":{"type":"array"}}}'/>
+        </ai:tools>
+        <ai:message role="user">list the tree</ai:message>
+      </ai:chat>
+    </ai:model>
+  </ai:provider>
+TEN
+        like($out, qr/<ai:call[^>]*ai:name="exec"/,
+            'TR-AI.23: the tool_use block is a call');
+        like($out, qr/<ai:call[^>]*ai:id="toolu_1"/,
+            'TR-AI.23: ... with its tool_use id');
+        like($out, qr/\{&quot;argv&quot;:\[&quot;ls&quot;\]\}/,
+            'TR-AI.23: partial_json is stitched into the call body');
+
+        my $req = JSON::PP::decode_json($ua->{last}{content});
+        is($req->{tools}[0]{name}, 'exec',
+            'TR-AI.23: anthropic tools are named directly');
+        ok($req->{tools}[0]{input_schema},
+            'TR-AI.23: ... with input_schema, not parameters');
+        is($req->{messages}[0]{role}, 'user', 'TR-AI.23: the turn is a user message');
+    }
+}
+
+# ── TR-AI.24: a replayed tool turn keeps its linkage on the wire ───────
+{
+    my $chat = <<'TEN';
+      <ai:chat>
+        <ai:message role="user">read notes</ai:message>
+        <ai:message role="assistant"><ai:call id="call_1" name="read">{"path":"notes.txt"}</ai:call></ai:message>
+        <ai:message role="tool" call="call_1">alpha</ai:message>
+      </ai:chat>
+TEN
+    my $ua = FakeAminAIUA->new(payload =>
+        '{"choices":[{"message":{"content":"it says alpha"}}]}');
+    {
+        local $Amin::AI::Inference::UA   = $ua;
+        local $Amin::AI::Provider::Base::UA = $ua;
+        my $out = run_ai(qq{
+  <ai:provider id="openai" base="http://127.0.0.1:9/v1" key="sk-test">
+    <ai:model id="amin-chat-7b" upstream="gpt-4o-mini" kind="chat">
+$chat    </ai:model>
+  </ai:provider>
+});
+        like($out, qr/it says alpha/, 'TR-AI.24: the replay reaches the model');
+        my $req = JSON::PP::decode_json($ua->{last}{content});
+        is($req->{messages}[1]{role}, 'assistant',
+            'TR-AI.24: the assistant turn is kept');
+        is($req->{messages}[1]{tool_calls}[0]{id}, 'call_1',
+            'TR-AI.24: ... with the call it asked for');
+        is($req->{messages}[1]{tool_calls}[0]{function}{arguments},
+            '{"path":"notes.txt"}',
+            'TR-AI.24: ... and the original arguments');
+        is($req->{messages}[2]{role}, 'tool',
+            'TR-AI.24: the result answers as a tool message');
+        is($req->{messages}[2]{tool_call_id}, 'call_1',
+            'TR-AI.24: ... keyed to the call');
+        is($req->{messages}[2]{content}, 'alpha',
+            'TR-AI.24: ... carrying the output');
+    }
+}
+{
+    my $ua = FakeAminAIUA->new(payload =>
+        '{"content":[{"type":"text","text":"seen"}],"usage":{"input_tokens":1,"output_tokens":1}}');
+    {
+        local $Amin::AI::Inference::UA   = $ua;
+        local $Amin::AI::Provider::Base::UA = $ua;
+        my $out = run_ai(<<'TEN');
+  <ai:provider id="anthropic" api="anthropic" base="https://api.anthropic.com" key="sk-ant-test">
+    <ai:model id="amin-chat-anthropic" upstream="claude-sonnet-4-5" kind="chat">
+      <ai:chat>
+        <ai:message role="user">read notes</ai:message>
+        <ai:message role="assistant"><ai:call id="toolu_1" name="read">{"path":"notes.txt"}</ai:call></ai:message>
+        <ai:message role="tool" call="toolu_1">alpha</ai:message>
+      </ai:chat>
+    </ai:model>
+  </ai:provider>
+TEN
+        like($out, qr/seen/, 'TR-AI.24: anthropic replays the turn');
+        my $req = JSON::PP::decode_json($ua->{last}{content});
+        is($req->{messages}[1]{role}, 'assistant', 'TR-AI.24: the assistant turn');
+        is($req->{messages}[1]{content}[0]{type}, 'tool_use',
+            'TR-AI.24: ... as a tool_use block');
+        is($req->{messages}[1]{content}[0]{input}{path}, 'notes.txt',
+            'TR-AI.24: ... with decoded input');
+        is($req->{messages}[2]{role}, 'user',
+            'TR-AI.24: the result is a user turn');
+        is($req->{messages}[2]{content}[0]{type}, 'tool_result',
+            'TR-AI.24: ... a tool_result block');
+        is($req->{messages}[2]{content}[0]{tool_use_id}, 'toolu_1',
+            'TR-AI.24: ... wired to the call');
+    }
+}
+
+# ── TR-AI.25: the stub can script calls for offline runs ───────────────
+{
+    local $Amin::AI::Provider::Stub::SCRIPT = [ {
+        text  => 'Looking at the workspace.',
+        calls => [ { name => 'list', args => { path => '.' } } ],
+    } ];
+    my $out = run_ai(<<'TEN');
+  <ai:provider id="stub" api="stub">
+    <ai:model id="amin-chat-7b" upstream="stub-chat" kind="chat">
+      <ai:chat>
+        <ai:message role="user">what is here?</ai:message>
+      </ai:chat>
+    </ai:model>
+  </ai:provider>
+TEN
+    like($out, qr/<ai:call[^>]*ai:name="list"/,
+        'TR-AI.25: a scripted call is emitted');
+    like($out, qr/\{&quot;path&quot;:&quot;\.&quot;\}/,
+        'TR-AI.25: ... with its arguments as JSON');
+    like($out, qr/Looking at the workspace/,
+        'TR-AI.25: ... alongside the text that came with it');
+}
+
 done_testing();

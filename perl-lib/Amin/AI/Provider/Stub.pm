@@ -2,11 +2,18 @@ package Amin::AI::Provider::Stub;
 use v5.38; use warnings; use utf8; use experimental 'signatures';
 use parent 'Amin::AI::Provider::Base';
 
+use JSON::PP;
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Deterministic, offline.  Emits a fake artifact across two poll steps so
 # the submit → poll → emit-update path can be exercised with no network and
 # no keys.  Never selected unless the profile asks for api="stub".
 # ═══════════════════════════════════════════════════════════════════════════
+
+# Scripted tool turns for tests and demos: each chat call shifts one step,
+# either { text => …, calls => [ { name, args } ] } or plain text.
+our $SCRIPT;
+our $SEQ = 0;
 
 sub submit ($self, $req) {
     return { state => 'running', handle => 'stub-1', progress => 0,
@@ -35,21 +42,52 @@ sub poll ($self, $job) {
 # Offline chat: the same deterministic answer the composer can show with no
 # provider at all, streamed in a few chunks so the live paint is exercised.
 sub chat ($self, %req) {
-    my @msgs = @{ $req{messages} || [] };
-    my ($last) = grep { ($_->{role} // '') eq 'user' } reverse @msgs;
-    (my $said = $last ? $last->{content} : '') =~ s/\s+/ /g;
-    $said = substr($said, 0, 120) . '...' if length $said > 120;
-    my $text = '**stub reply** — you said: ' . ($said || '(nothing)')
-        . "\n\nAdd a key in API to reach a real model.";
+    my $step = ref $SCRIPT eq 'ARRAY' && @$SCRIPT ? shift @$SCRIPT : undef;
+
+    my $text;
+    if (ref $step eq 'HASH') {
+        $text = $step->{text} // '';
+    }
+    else {
+        my @msgs = @{ $req{messages} || [] };
+        my ($last) = grep { ($_->{role} // '') eq 'user' } reverse @msgs;
+        (my $said = $last ? $last->{content} : '') =~ s/\s+/ /g;
+        $said = substr($said, 0, 120) . '...' if length $said > 120;
+        # a tool result coming back is the turn to answer
+        my ($tool) = grep { ($_->{role} // '') eq 'tool' } reverse @msgs;
+        if ($tool) {
+            (my $out = $tool->{content} // '') =~ s/\s+\z//;
+            $out = substr($out, 0, 300) . '...' if length $out > 300;
+            $text = '**stub reply** — I read the tool result: ' . $out;
+        }
+        else {
+            $text = '**stub reply** — you said: ' . ($said || '(nothing)')
+                . "\n\nAdd a key in API to reach a real model.";
+        }
+    }
+
+    my @calls;
+    if (ref $step eq 'HASH' && ref $step->{calls} eq 'ARRAY') {
+        for my $c (@{ $step->{calls} }) {
+            next unless ref $c eq 'HASH' && length($c->{name} // '');
+            my $args = $c->{args};
+            push @calls, {
+                id   => $c->{id} // sprintf('stub-call-%d', ++$SEQ),
+                name => $c->{name},
+                args => ref $args ? JSON::PP->new->utf8->encode($args) : ($args // '{}'),
+            };
+        }
+    }
+
     my $on_text = $req{on_text};
-    if ($on_text) {
+    if ($on_text && length $text) {
         my $full = '';
         for my $chunk ($text =~ /(.{1,24})/gs) {
             $full .= $chunk;
             $on_text->($chunk, $full);
         }
     }
-    return { ok => 1, text => $text, model => $req{model} // '' };
+    return { ok => 1, text => $text, calls => \@calls, model => $req{model} // '' };
 }
 
 1;

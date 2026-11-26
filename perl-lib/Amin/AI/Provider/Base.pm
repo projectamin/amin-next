@@ -84,12 +84,51 @@ sub chat_path    ($self) { 'chat/completions' }
 sub chat_headers ($self) { $self->auth_headers({ 'Accept' => 'text/event-stream' }) }
 
 sub chat_body ($self, $req) {
-    return {
+    my %body = (
         model    => ($self->{upstream} || $req->{model} || ''),
-        messages => [ map { { role => $_->{role}, content => $_->{content} } }
-                      @{ $req->{messages} || [] } ],
+        messages => [ map { $self->_wire_message($_) } @{ $req->{messages} || [] } ],
         stream   => JSON::PP::true,
-    };
+    );
+    my $tools = $self->chat_tools($req);
+    $body{tools} = $tools if @$tools;
+    return \%body;
+}
+
+# Tool declarations for the wire: the OpenAI function shape is the base; an
+# adapter overrides the envelope (Anthropic names the schema input_schema).
+sub chat_tools ($self, $req) {
+    return [ map { {
+        type     => 'function',
+        function => {
+            name        => $_->{name} // '',
+            description => $_->{description} // '',
+            parameters  => $_->{parameters} // { type => 'object', properties => {} },
+        },
+    } } @{ $req->{tools} || [] } ];
+}
+
+# One stored turn → the wire.  Tool results carry the id they answer; an
+# assistant turn that called tools carries the calls back verbatim so the
+# model sees its own request on the next round.
+sub _wire_message ($self, $m) {
+    my $role = $m->{role} // 'user';
+    if ($role eq 'tool') {
+        return { role => 'tool', tool_call_id => $m->{call_id} // '',
+                 content => $m->{content} // '' };
+    }
+    my @calls = @{ $m->{calls} || [] };
+    if (@calls) {
+        return {
+            role    => 'assistant',
+            content => $m->{content} // '',
+            tool_calls => [ map { {
+                id       => $_->{id} // '',
+                type     => 'function',
+                function => { name => $_->{name} // '', arguments => $_->{args} // '{}' },
+            } } @calls ],
+        };
+    }
+    return { role => $role, content => $m->{content} // '' };
 }
 
 # One SSE frame → the text it carries ('' when it carries none).
@@ -107,6 +146,60 @@ sub chat_text_body ($self, $obj) {
     return '' unless ref $ch eq 'HASH';
     my $msg = ref $ch->{message} eq 'HASH' ? $ch->{message} : {};
     return defined $msg->{content} && !ref $msg->{content} ? $msg->{content} : '';
+}
+
+# ── tool calls on the wire ──────────────────────────────────────────────
+# Frames accumulate into $st->{tc}{index} = { id, name, args }; the args are
+# a JSON string, stitched from fragments (OpenAI) or partial_json (Anthropic).
+# The base shape is OpenAI's: delta.tool_calls[].function.
+sub chat_tool_frame ($self, $obj, $st) {
+    my $ch = ref $obj->{choices} eq 'ARRAY' ? $obj->{choices}[0] : undef;
+    return unless ref $ch eq 'HASH';
+    my $d = ref $ch->{delta}   eq 'HASH' ? $ch->{delta}
+          : ref $ch->{message} eq 'HASH' ? $ch->{message} : {};
+    my $list = $d->{tool_calls};
+    return unless ref $list eq 'ARRAY';
+    my $i = 0;
+    for my $t (@$list) {
+        next unless ref $t eq 'HASH';
+        my $idx = defined $t->{index} && $t->{index} =~ /\A\d+\z/ ? $t->{index} : $i;
+        $i++;
+        my $slot = $st->{tc}{$idx} //= { id => '', name => '', args => '' };
+        $slot->{id} = $t->{id}
+            if defined $t->{id} && !ref $t->{id} && length $t->{id};
+        my $fn = ref $t->{function} eq 'HASH' ? $t->{function} : {};
+        $slot->{name} .= $fn->{name}
+            if defined $fn->{name} && !ref $fn->{name};
+        $slot->{args} .= $fn->{arguments}
+            if defined $fn->{arguments} && !ref $fn->{arguments};
+    }
+    return;
+}
+
+# A non-SSE body's tool calls.
+sub chat_calls_body ($self, $obj) {
+    my $ch = ref $obj->{choices} eq 'ARRAY' ? $obj->{choices}[0] : undef;
+    return [] unless ref $ch eq 'HASH';
+    my $msg  = ref $ch->{message} eq 'HASH' ? $ch->{message} : {};
+    my $list = ref $msg->{tool_calls} eq 'ARRAY' ? $msg->{tool_calls} : [];
+    return [ map {
+        my $fn = ref $_->{function} eq 'HASH' ? $_->{function} : {};
+        { id   => $_->{id} // '',
+          name => $fn->{name} // '',
+          args => $fn->{arguments} // '{}' }
+    } grep { ref $_ eq 'HASH' } @$list ];
+}
+
+sub chat_calls ($self, $st) {
+    my $tc = $st->{tc} // {};
+    return [ map {
+        my $c = $tc->{$_};
+        length($c->{name} // '') ? {
+            id   => $c->{id} // '',
+            name => $c->{name},
+            args => length($c->{args} // '') ? $c->{args} : '{}',
+        } : ()
+    } sort { $a <=> $b } keys %$tc ];
 }
 
 # A refusal's reason: the decoded provider message, else the transport's.
@@ -130,7 +223,7 @@ sub chat ($self, %req) {
     return { ok => 0, msg => 'failed to encode chat request' } unless defined $payload;
 
     my $on_text = $req{on_text};
-    my $st = { buf => '', raw => '', text => '', err => '' };
+    my $st = { buf => '', raw => '', text => '', err => '', tc => {} };
     my $res = eval {
         $self->ua->post($url, {
             headers       => $self->chat_headers,
@@ -149,6 +242,7 @@ sub chat ($self, %req) {
                         $st->{err} ||= $obj->{error}{message};
                         next;
                     }
+                    $self->chat_tool_frame($obj, $st);
                     my $t = $self->chat_text_frame($obj);
                     next unless length $t;
                     $st->{text} .= $t;
@@ -170,6 +264,7 @@ sub chat ($self, %req) {
                 return { ok => 0, msg => $self->chat_error($raw, $res), status => $res->{status} };
             }
             $st->{text} = $self->chat_text_body($obj) if !length $st->{text};
+            $st->{body_calls} = $self->chat_calls_body($obj);
         }
     }
     if (!$res->{success} && !length $st->{text}) {
@@ -177,11 +272,13 @@ sub chat ($self, %req) {
             ? _clean($st->{err}, $self->{key}) : $self->chat_error($raw, $res),
             status => $res->{status} };
     }
-    if (!length $st->{text}) {
+    my @calls = @{ $self->chat_calls($st) };
+    @calls = @{ $st->{body_calls} // [] } unless @calls;
+    if (!length $st->{text} && !@calls) {
         return { ok => 0, msg => length $st->{err}
             ? _clean($st->{err}, $self->{key}) : 'provider returned no text' };
     }
-    return { ok => 1, text => $st->{text}, model => $model };
+    return { ok => 1, text => $st->{text}, calls => \@calls, model => $model };
 }
 
 # ── HTTP helpers ────────────────────────────────────────────────────────
