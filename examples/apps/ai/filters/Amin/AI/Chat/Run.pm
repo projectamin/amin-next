@@ -3,14 +3,21 @@ use v5.38;
 use warnings;
 use utf8;
 use experimental 'signatures';
+use JSON::PP;
 use Amin::AI::App::Store;
 use Amin::AI::Chat::Sink;
+use Amin::AI::Tools;
 
 # One chat turn: build a concrete ai:chat profile from the saved provider and
 # the session's history, run it through the machine in this process, and record
 # both messages.  The profile is a string that carries the provider key; it is
 # never written anywhere and never reaches the page stream.  The reply streams
 # to the caller as it arrives so the page can paint it.
+#
+# With a workspace configured the turn becomes a loop: the model may call
+# read-only tools, whose results go back as tool turns; write, patch and exec
+# stop the loop and wait on an approval.  The round cap keeps a model that
+# keeps calling tools from holding the request open forever.
 
 use constant AMIN_NS => 'http://projectamin.org/ns/2026/';
 use constant AI_NS   => 'http://projectamin.org/ns/ai/1';
@@ -18,10 +25,15 @@ use constant TIMEOUT => 180;
 use constant LIMIT   => 16384;    # one message
 use constant TURNS   => 24;       # history depth
 use constant WINDOW  => 49152;    # history bytes, oldest dropped first
+use constant ROUNDS  => 6;        # tool rounds per turn
 
 # The default voice; a chosen agent's role replaces it.
 use constant SYSTEM => 'You are Amin, a terse, practical pair-programmer. '
     . "Answer in the user's language. Use Markdown; put code in fenced blocks.";
+
+use constant TOOL_GUIDE => "\n\nYou can call the workspace tools. Paths are "
+    . 'relative to the workspace root; read before you write, and keep edits '
+    . 'small. Writes, patches and commands wait for the user to approve them.';
 
 our $DISPATCH;   # test hook: ($mode, $xml, $handler)
 
@@ -53,6 +65,8 @@ sub send ($class, %f) {
 
     my $agent = length($f{agent} // '') ? Amin::AI::App::Store->agent($f{agent}) : undef;
     my $system = $agent && length($agent->{role} // '') ? $agent->{role} : SYSTEM;
+    my $tools_on = Amin::AI::Tools->enabled;
+    $system .= TOOL_GUIDE if $tools_on;
 
     # The posted model must be one discovery found for this provider; an
     # agent's own model wins, then the saved chat selection.
@@ -76,31 +90,100 @@ sub send ($class, %f) {
 
     my $sess = Amin::AI::App::Store->session($sid) // { messages => [] };
     my @msgs = _history(@{ $sess->{messages} // [] });
+    my @decl = $tools_on ? @{ Amin::AI::Tools->declarations } : ();
 
-    my $xml = _xml(
-        p => $p, key => $key, model => $model, system => $system, messages => \@msgs,
-    );
-    my $run = _dispatch($xml, $f{on_text});
-    return { err => _redact($run->{error}, $key), session => $sid } if $run->{error};
+    my @notes;
+    for my $round (1 .. ($tools_on ? ROUNDS : 1)) {
+        my $xml = _xml(
+            p => $p, key => $key, model => $model, system => $system,
+            messages => \@msgs, tools => \@decl,
+        );
+        my $run = _dispatch($xml, $f{on_text});
+        return { err => _redact($run->{error}, $key), session => $sid } if $run->{error};
 
-    my $sink = $run->{sink};
-    my $res  = $sink->{res} // {};
-    if (($res->{kind} // '') eq 'error') {
-        my $m = $res->{msg} // 'chat turn refused';
-        return { err => _redact($m, $key), session => $sid };
+        my $sink = $run->{sink};
+        my $res  = $sink->{res} // {};
+        if (($res->{kind} // '') eq 'error') {
+            my $m = $res->{msg} // 'chat turn refused';
+            return { err => _redact($m, $key), session => $sid };
+        }
+        my $reply = $sink->{text} // '';
+        $reply = $res->{text} // '' unless length $reply;
+        my $calls = $sink->{calls} // [];
+
+        if (!@$calls || !$tools_on) {
+            return { err => 'The model returned nothing.', session => $sid }
+                unless length $reply;
+            my $saved = Amin::AI::App::Store->append_message($sid,
+                role => 'assistant', text => $reply, model => $model);
+            return { err => $saved->{err}, session => $sid } if $saved->{err};
+            Amin::AI::App::Store->remember_model($model, kind => 'chat');
+            return {
+                ok => 1, session => $sid, text => $reply, model => $model,
+                agent => ($agent ? $agent->{name} : ''), notes => \@notes,
+            };
+        }
+
+        # The model asked for tools: record the request, run what may run,
+        # and hand the results back on the next round.
+        my $saved = Amin::AI::App::Store->append_message($sid,
+            role => 'assistant', text => $reply, model => $model, calls => $calls);
+        return { err => $saved->{err}, session => $sid } if $saved->{err};
+        push @msgs, { role => 'assistant', content => $reply, calls => $calls };
+
+        my @pending;
+        for my $c (@$calls) {
+            my $name = $c->{name} // '';
+            my $args = _args($c->{args});
+            my %note = (name => $name, target => Amin::AI::Tools->target($name, $args),
+                        call => $c->{id} // '');
+            if (!length $name) {
+                push @notes, { %note, ok => 0, text => 'The model asked for an unnamed tool.' };
+                next;
+            }
+            if (Amin::AI::Tools->needs_approval($name)) {
+                my $ap = Amin::AI::App::Store->add_approval(
+                    tool    => $name,
+                    target  => Amin::AI::Tools->target($name, $args),
+                    summary => Amin::AI::Tools->summary($name, $args),
+                    session => $sid,
+                    call    => $c->{id},
+                    args    => $c->{args},
+                );
+                if ($ap->{ok}) {
+                    push @pending, { %note, approval => $ap->{id} };
+                }
+                else {
+                    push @notes, { %note, ok => 0, text => $ap->{err} // 'Could not record the approval.' };
+                }
+                next;
+            }
+            my $r = Amin::AI::Tools->run(name => $name, args => $args);
+            my $out = $r->{text} // '';
+            Amin::AI::App::Store->append_message($sid,
+                role => 'tool', text => $out, call_id => $c->{id}, name => $name);
+            push @msgs, { role => 'tool', call_id => $c->{id}, name => $name, content => $out };
+            push @notes, { %note, ok => ($r->{ok} ? 1 : 0), text => $out };
+        }
+        if (@pending) {
+            Amin::AI::App::Store->remember_model($model, kind => 'chat');
+            return {
+                ok => 1, waiting => 1, session => $sid, text => $reply,
+                model => $model, agent => ($agent ? $agent->{name} : ''),
+                notes => \@notes, pending => \@pending,
+            };
+        }
     }
-    my $reply = $sink->{text} // '';
-    $reply = $res->{text} // '' unless length $reply;
-    return { err => 'The model returned nothing.', session => $sid } unless length $reply;
-
-    my $saved = Amin::AI::App::Store->append_message($sid,
-        role => 'assistant', text => $reply, model => $model);
-    return { err => $saved->{err}, session => $sid } if $saved->{err};
-    Amin::AI::App::Store->remember_model($model, kind => 'chat');
     return {
-        ok => 1, session => $sid, text => $reply, model => $model,
-        agent => ($agent ? $agent->{name} : ''),
+        err => 'The model kept calling tools without finishing (' . ROUNDS . ' rounds).',
+        session => $sid,
     };
+}
+
+sub _args ($json) {
+    return {} unless defined $json && length $json;
+    my $a = eval { JSON::PP->new->utf8->decode($json) };
+    return ref $a eq 'HASH' ? $a : { _raw => "$json" };
 }
 
 # The tail of the conversation: the last TURNS messages, and never more than
@@ -115,7 +198,19 @@ sub _history (@msgs) {
         $total += $n;
         unshift @keep, $m;
     }
-    return map { { role => $_->{role}, content => $_->{text} // '' } } @keep;
+    return map {
+        my $m = $_;
+        if (($m->{role} // '') eq 'tool') {
+            { role => 'tool', name => $m->{name} // '',
+              call_id => $m->{call} // '', content => $m->{text} // '' };
+        }
+        elsif ($m->{calls} && @{ $m->{calls} }) {
+            { role => 'assistant', content => $m->{text} // '', calls => $m->{calls} };
+        }
+        else {
+            { role => $m->{role}, content => $m->{text} // '' };
+        }
+    } @keep;
 }
 
 sub _xml (%v) {
@@ -127,11 +222,40 @@ sub _xml (%v) {
     $pa .= ' key="' . _esc($v{key}) . '"' if length $v{key};
 
     my $body = '';
+    my @tools = @{ $v{tools} // [] };
+    if (@tools) {
+        $body .= "        <ai:tools>\n";
+        for my $t (@tools) {
+            my $schema = JSON::PP->new->canonical->utf8->encode(
+                $t->{parameters} // { type => 'object', properties => {} });
+            $body .= '          <ai:tool name="' . _esc($t->{name}) . '" description="'
+                . _esc($t->{description}) . '" schema="' . _esc($schema) . qq{"/>\n};
+        }
+        $body .= "        </ai:tools>\n";
+    }
     $body .= '        <ai:system>' . _esc($v{system}) . "</ai:system>\n" if length $v{system};
     for my $m (@{ $v{messages} }) {
-        next unless length($m->{content} // '');
-        $body .= '        <ai:message role="' . _esc($m->{role}) . qq{">}
-            . _esc($m->{content}) . "</ai:message>\n";
+        my $role  = $m->{role} // 'user';
+        my $text  = $m->{content} // '';
+        my @calls = @{ $m->{calls} // [] };
+        next unless length $text || @calls;
+        my $open = '        <ai:message role="' . _esc($role) . '"';
+        $open .= ' call="' . _esc($m->{call_id}) . '"'
+            if $role eq 'tool' && length($m->{call_id} // '');
+        if (@calls) {
+            $body .= $open . ">\n";
+            $body .= '          ' . _esc($text) . "\n" if length $text;
+            for my $c (@calls) {
+                $body .= '          <ai:call id="' . _esc($c->{id} // '')
+                    . '" name="' . _esc($c->{name} // '') . '">'
+                    . _esc($c->{args} // '{}') . "</ai:call>\n";
+            }
+            $body .= "        </ai:message>\n";
+        }
+        else {
+            $body .= $open . '>'
+                . _esc($text) . "</ai:message>\n";
+        }
     }
 
     return qq{<?xml version="1.0" encoding="UTF-8"?>\n}

@@ -6,6 +6,7 @@ use experimental 'signatures';
 use parent 'Amin::AI::Chat::Element';
 use Amin::AXA::UI::Base qw(_p);
 use Amin::AI::App::Store;
+use Amin::AI::Tools;
 
 # <app:prompt text= model= agent= session= csrf=/> — the workspace's one form.
 # An agent is a named role and model from the roster; a chat model comes from
@@ -42,6 +43,7 @@ sub render ($self, $a) {
         $self->_hidden(_p('session'), $a->{session} // '');
         $self->_ui_start('hstack');
         $self->_button('send');
+        $self->_label('tools on · workspace confined') if Amin::AI::Tools->enabled;
         if ($agent && (my $ag = Amin::AI::App::Store->agent($agent))) {
             $self->_label(join ' · ', grep { length }
                 'agent ' . $ag->{name}, $ag->{model} // '');

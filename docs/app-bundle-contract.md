@@ -44,6 +44,38 @@ my-shop-ui/                      ← App directory (name = "my-shop-ui")
 | `billing.owner` |  | Team/cost-center for per-process cgroup invoicing |
 | `compliance` |  | `{ fedramp_mod = ["AC","SC","SI"], pci_dss = ["3.4","6.5"] }` |
 
+## One bundle, several products (AXA app bundles)
+
+An AXA app bundle ships `axa.xml` (routes + actions) and one or more machine
+specs. Every route and action may carry `profile="name"`; a process serves one
+product and only the declarations that name that profile (or name none) exist in
+memory. The operator picks the product at boot:
+
+```
+bin/axa serve examples/apps/ai --profile music   # music.amin.org
+bin/axa serve examples/apps/ai --profile ai      # ai.amin.org (the default)
+```
+
+The flag selects the spec with it: `machine_spec.<profile>.xml` when present,
+else `machine_spec.xml` for the `ai` profile. The spec is what a profile actually
+loads — the two are chosen together, so a music-only host never has the
+workspace's filters or actions. `$AMIN_APP_PROFILE` supplies the default.
+
+`examples/apps/ai` demonstrates this: one `axa.xml`, one `filters/` tree and one
+page filter serve a chat workspace (sessions, agents, approvals, workspace
+tools) for `ai` and the music bench for `music`.
+
+## Tool calls and approvals
+
+A chat turn may ask for workspace tools. The declarations travel through the
+profile as `<ai:tools>`; the model's request comes back as
+`<ai:call id= name=>{…json…}</ai:call>` inside the message result. `list`,
+`read` and `search` run inline; `write`, `patch` and `exec` stop the turn and
+wait on an approval gate. `Amin::AI::Tools` confines every path to
+`AMIN_AI_WORKSPACE` and runs `exec` through the machine as a sandboxed profile
+(cgroups + landlock where the kernel provides them; it fails closed where they
+are missing).
+
 ## Provable Reproducibility
 
 Given identical inputs (same app bundle, same `filter registry hash`, same host firmware/OS measured-boot log), **running `amin app render ./my-shop-ui` twice on two different Amin control planes MUST produce byte-identical `provenance.xml` output before signature.** Any deviation → provenance verification fails. This is how Amin apps are "more deterministic than Nix + Docker combined."

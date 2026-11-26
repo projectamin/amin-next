@@ -340,13 +340,22 @@ sub session ($c, $id) {
     );
     for my $n ($root->findnodes('*[local-name()="msg"]')) {
         my $text = $n->textContent // '';
-        next unless length $text;
-        push $s{messages}->@*, {
+        my %m = (
             role  => eval { $n->getAttribute('role') } // 'user',
             model => eval { $n->getAttribute('model') } // '',
             time  => 0 + (eval { $n->getAttribute('time') } // 0),
             text  => $text,
-        };
+            call  => eval { $n->getAttribute('call') } // '',
+            name  => eval { $n->getAttribute('name') } // '',
+        );
+        my $cj = eval { $n->getAttribute('calls') } // '';
+        if (length $cj) {
+            require JSON::PP;
+            my $dec = eval { JSON::PP->new->utf8->decode($cj) };
+            $m{calls} = $dec if ref $dec eq 'ARRAY' && @$dec;
+        }
+        next unless length $text || $m{calls};
+        push $s{messages}->@*, \%m;
     }
     return \%s;
 }
@@ -399,12 +408,13 @@ sub ensure_session ($c) {
 sub append_message ($c, $id, %m) {
     return { err => 'Unknown session.' } unless $c->_sid_ok($id) && -f $c->_spath($id);
     my $role = lc($m{role} // 'user');
-    return { err => 'Unknown message role.' } unless $role =~ /\A(?:user|assistant|system)\z/;
+    return { err => 'Unknown message role.' } unless $role =~ /\A(?:user|assistant|system|tool)\z/;
     my $text = $m{text} // '';
     $text =~ s/\r\n?/\n/g;
     $text =~ s/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]//g;
     $text =~ s/\A\s+|\s+\z//g;
-    return { err => 'Write a message first.' } unless length $text;
+    my $calls = ref $m{calls} eq 'ARRAY' ? [ grep { ref $_ eq 'HASH' } @{ $m{calls} } ] : [];
+    return { err => 'Write a message first.' } unless length $text || @$calls;
     return { err => 'That message is too long (64 KB).' } if length($text) > 65536;
 
     my $doc = _load($c->_spath($id)) or return { err => 'Could not read the session.' };
@@ -414,7 +424,16 @@ sub append_message ($c, $id, %m) {
     $node->setAttribute(role => $role);
     $node->setAttribute(time => time);
     $node->setAttribute(model => _clean($m{model})) if length($m{model} // '');
-    $node->appendTextNode($text);
+    $node->setAttribute(call => _clean($m{call_id})) if length($m{call_id} // '');
+    $node->setAttribute(name => _clean($m{name})) if length($m{name} // '');
+    if (@$calls) {
+        require JSON::PP;
+        my $json = JSON::PP->new->canonical->utf8->encode([ map {
+            { id => $_->{id} // '', name => $_->{name} // '', args => $_->{args} // '{}' }
+        } @$calls ]);
+        $node->setAttribute(calls => $json) if length $json <= 65536;
+    }
+    $node->appendTextNode($text) if length $text;
     $root->appendChild($node);
     $root->setAttribute(time => time);
     my $title = eval { $root->getAttribute('title') } // '';
@@ -545,6 +564,9 @@ sub approvals ($c, $state = 'pending') {
             state   => eval { $n->getAttribute('state') } // 'pending',
             time    => 0 + (eval { $n->getAttribute('time') } // 0),
             summary => $n->textContent // '',
+            session => eval { $n->getAttribute('session') } // '',
+            call    => eval { $n->getAttribute('call') } // '',
+            args    => eval { $n->getAttribute('args') } // '',
         );
         next unless length $a{id};
         next if defined $state && length $state && $a{state} ne $state;
@@ -577,6 +599,19 @@ sub add_approval ($c, %a) {
     $node->setAttribute(target => $target);
     $node->setAttribute(state  => 'pending');
     $node->setAttribute(time   => time);
+    for my $kv ([ session => $a{session} ], [ call => $a{call} ]) {
+        next unless defined $kv->[1] && length $kv->[1];
+        $node->setAttribute($kv->[0] => _clean($kv->[1]));
+    }
+    if (defined $a{args} && length $a{args}) {
+        my $args = $a{args} =~ /\A\s*\{/ ? $a{args} : '{}';
+        require JSON::PP;
+        my $dec = eval { JSON::PP->new->utf8->decode($args) };
+        if (ref $dec eq 'HASH') {
+            my $json = JSON::PP->new->canonical->utf8->encode($dec);
+            $node->setAttribute(args => $json) if length $json <= 65536;
+        }
+    }
     $node->appendTextNode($summary) if length $summary;
     $root->appendChild($node);
     return { err => 'Could not write approvals.' }

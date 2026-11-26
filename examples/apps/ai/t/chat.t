@@ -5,6 +5,7 @@ use warnings;
 use utf8;
 use Test::More;
 use File::Temp qw(tempdir);
+use File::Path qw(make_path);
 use FindBin;
 use lib "$FindBin::Bin/../filters";
 
@@ -284,6 +285,208 @@ my @deltas;
     my $ch = run('Amin::AI::Chat::Chat', 'chat', text => 'ping', model => 'stub-chat', csrf => 'tok');
     like $ch->all, qr/no route/, 'a failed turn says why inside its card';
     like $ch->all, qr/was kept/, '... and reassures the message is kept';
+}
+
+# ── tools: the turn becomes a loop confined to the workspace ────────────
+require Amin::Machine::Dispatcher;
+our $wire;
+sub real_dispatch {
+    my ($mode, $xml, $h) = @_;
+    $wire = $xml;
+    Amin::Machine::Dispatcher->run(
+        mode => $mode, source_xml => $xml, Handler => $h,
+        late_filters_enable => { map => 0, ui => 0 },
+    );
+}
+
+sub workspace {
+    my $ws = tempdir(CLEANUP => 1);
+    make_path("$ws/lib");
+    open my $fh, '>:raw', "$ws/notes.txt" or die $!;
+    print {$fh} "alpha\nbeta\n";
+    close $fh;
+    return $ws;
+}
+
+{
+    my $ws  = workspace();
+    my $sid = $Store->new_session->{session};
+    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
+    local $Amin::AI::Provider::Stub::SCRIPT = [
+        { text  => 'Let me read that.',
+          calls => [ { name => 'read', args => { path => 'notes.txt' } } ] },
+        { text  => 'It says alpha and beta.' },
+    ];
+
+    my $r = Amin::AI::Chat::Run->send(text => 'read notes', model => 'stub-chat', session => $sid);
+    ok $r->{ok}, 'a tool turn completes';
+    is $r->{text}, 'It says alpha and beta.', '... with the second round as the answer';
+    is scalar @{ $r->{notes} }, 1, 'the call is noted';
+    is $r->{notes}[0]{name}, 'read', '... by name';
+    ok $r->{notes}[0]{ok}, '... successfully';
+    like $r->{notes}[0]{text}, qr/alpha/, '... with what it read';
+
+    like $wire, qr/<ai:tools>/, 'the model was offered tools';
+    like $wire, qr/<ai:tool name="read"/, '... including read';
+    like $wire, qr/<ai:message role="assistant">/,
+        'the call turn replays as the assistant';
+    like $wire, qr/<ai:call id="stub-call-\d+" name="read">/,
+        '... carrying the call it made';
+    like $wire, qr/<ai:message role="tool" call="stub-call-\d+">/,
+        '... and the result answers it';
+
+    my $s = $Store->session($sid);
+    is $s->{messages}[-1]{text}, 'It says alpha and beta.', 'the answer is recorded';
+    my ($tool) = grep { ($_->{role} // '') eq 'tool' } @{ $s->{messages} };
+    ok $tool, 'the tool turn is in the transcript';
+    is $tool->{name}, 'read', '... named';
+    like $tool->{text}, qr/alpha/, '... with the output';
+    my ($acall) = grep { $_->{calls} } @{ $s->{messages} };
+    is $acall->{calls}[0]{name}, 'read', '... and the assistant turn keeps its call';
+}
+
+{
+    my $ws  = workspace();
+    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
+    local $Amin::AI::Provider::Stub::SCRIPT = [
+        { text  => 'Reading.',
+          calls => [ { name => 'read', args => { path => '../outside.txt' } } ] },
+        { text  => 'That path is outside.' },
+    ];
+    my $r = Amin::AI::Chat::Run->send(text => 'peek', model => 'stub-chat');
+    ok $r->{ok}, 'a refused call does not sink the turn';
+    is $r->{notes}[0]{ok}, 0, '... the note records the refusal';
+    like $r->{notes}[0]{text}, qr/escapes/, '... saying why';
+}
+
+{
+    my $ws  = workspace();
+    my $sid = $Store->new_session->{session};
+    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
+    local $Amin::AI::Provider::Stub::SCRIPT = [
+        { text  => 'Writing it.',
+          calls => [ { name => 'write',
+                       args => { path => 'out.txt', content => "made\n" } } ] },
+        { text  => 'Wrote it.' },
+    ];
+
+    my $r = Amin::AI::Chat::Run->send(text => 'write it', model => 'stub-chat', session => $sid);
+    ok $r->{ok} && $r->{waiting}, 'a write stops the loop to ask';
+    is scalar @{ $r->{pending} }, 1, '... at one gate';
+    is $r->{pending}[0]{name}, 'write', '... for the write';
+    is $r->{pending}[0]{target}, 'out.txt', '... on its path';
+    my $id = $r->{pending}[0]{approval};
+    my $ap = $Store->approval($id);
+    is $ap->{session}, $sid, 'the gate remembers its session';
+    is $ap->{call}, $r->{pending}[0]{call}, '... and the call it answers';
+    like $ap->{args}, qr/"out\.txt"/, '... and the arguments';
+    ok !-e "$ws/out.txt", 'nothing was written before the answer';
+
+    my $rec = run('Amin::AI::Chat::ApprovalResolve', 'approval-resolve',
+        id => $id, decision => 'approved');
+    my ($res) = $rec->starts('result');
+    is $res->[2]{ok}, 1, 'approving reports ok';
+    like $res->[2]{notice}, qr/continue/, '... and says how to resume';
+    is slurp("$ws/out.txt"), "made\n", 'approval is the moment the write happens';
+    my ($tool) = grep { ($_->{role} // '') eq 'tool' } @{ $Store->session($sid)->{messages} };
+    like $tool->{text}, qr/Wrote out\.txt/, '... recorded as the tool turn';
+
+    my $next = Amin::AI::Chat::Run->send(text => 'continue', model => 'stub-chat', session => $sid);
+    ok $next->{ok}, 'the model picks the result up';
+    is $next->{text}, 'Wrote it.', '... and finishes';
+    like $wire, qr/<ai:message role="tool" call="stub-call-\d+">\s*Wrote out\.txt/,
+        'the executed result is on the wire in the next round';
+}
+
+{
+    my $ws  = workspace();
+    my $sid = $Store->new_session->{session};
+    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
+    local $Amin::AI::Provider::Stub::SCRIPT = [
+        { text  => 'Writing it.',
+          calls => [ { name => 'write',
+                       args => { path => 'no.txt', content => 'x' } } ] },
+    ];
+    my $r = Amin::AI::Chat::Run->send(text => 'write', model => 'stub-chat', session => $sid);
+    ok $r->{waiting}, 'a second write waits';
+    my $rec = run('Amin::AI::Chat::ApprovalResolve', 'approval-resolve',
+        id => $r->{pending}[0]{approval}, decision => 'denied');
+    my ($res) = $rec->starts('result');
+    is $res->[2]{ok}, 1, 'denying reports ok';
+    unlike $res->[2]{notice}, qr/continue/, '... and offers no resume';
+    ok !-e "$ws/no.txt", 'the file was not written';
+    my ($tool) = grep { ($_->{role} // '') eq 'tool' } @{ $Store->session($sid)->{messages} };
+    like $tool->{text}, qr/Denied by the user/, 'the transcript says why nothing happened';
+}
+
+{
+    local $ENV{AMIN_AI_WORKSPACE} = workspace();
+    local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
+    local $Amin::AI::Provider::Stub::SCRIPT =
+        [ map { { text => "round $_", calls => [ { name => 'list', args => { path => '.' } } ] } }
+          1 .. 8 ];
+    my $r = Amin::AI::Chat::Run->send(text => 'loop forever', model => 'stub-chat');
+    like $r->{err}, qr/kept calling tools/, 'the round cap ends a tool loop';
+}
+
+{
+    my $ws  = workspace();
+    my $sid = $Store->new_session->{session};
+    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
+    local $Amin::AI::Provider::Stub::SCRIPT = [
+        { text  => 'Reading and writing.',
+          calls => [
+              { name => 'read',  args => { path => 'notes.txt' } },
+              { name => 'write', args => { path => 'out.txt', content => 'x' } },
+          ] },
+    ];
+    my $ch = run('Amin::AI::Chat::Chat', 'chat', text => 'go', model => 'stub-chat',
+        session => $sid, csrf => 'tok');
+    my ($out) = $ch->starts('output');
+    ok $out, 'a tool result is painted';
+    like $ch->all, qr/alpha/, '... with the output';
+    like $ch->all, qr/\bread\b/, '... under its tool badge';
+    my ($gate) = $ch->starts('gate');
+    ok $gate, 'a gated call paints a gate';
+    is $gate->[2]{state}, 'pending', '... waiting';
+    is $gate->[2]{kind}, 'write', '... naming the tool';
+    like $gate->[2]{title}, qr/out\.txt/, '... and its target';
+    like $ch->all, qr/Approvals panel/, '... and where to answer';
+}
+
+{
+    local $ENV{AMIN_AI_WORKSPACE} = workspace();
+    my $pr = run('Amin::AI::Chat::Prompt', 'prompt', csrf => 'tok', session => 'S1');
+    like $pr->all, qr/tools on/, 'the composer says the tools are on';
+    like $pr->all, qr/workspace confined/, '... and confined';
+}
+
+{
+    my $ws  = workspace();
+    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
+    local $Amin::AI::Provider::Stub::SCRIPT = [
+        { text  => 'Running it.',
+          calls => [ { name => 'exec', args => { argv => ['echo', 'hi'] } } ] },
+    ];
+    my $r = Amin::AI::Chat::Run->send(text => 'run it', model => 'stub-chat');
+    ok $r->{waiting}, 'exec waits for the user too';
+    local $Amin::AI::Tools::EXEC_RUN = sub {
+        return { ok => 0, text => 'The sandbox refused to run the command: no ABI' };
+    };
+    my $rec = run('Amin::AI::Chat::ApprovalResolve', 'approval-resolve',
+        id => $r->{pending}[0]{approval}, decision => 'approved');
+    my ($res) = $rec->starts('result');
+    is $res->[2]{ok}, 1, 'approval records the attempt';
+    my ($tool) = grep { ($_->{name} // '') eq 'exec' }
+        @{ $Store->session($r->{session})->{messages} };
+    ok $tool, 'the exec attempt is in the transcript';
+    like $tool->{text}, qr/sandbox refused/, '... carrying the refusal';
 }
 
 # ── effects report through the shared result ──
