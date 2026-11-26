@@ -5,7 +5,7 @@ use utf8;
 use experimental 'signatures';
 use File::Path qw(make_path);
 use File::Basename qw(basename);
-use Amin::AI::Music::Store;
+use Amin::AI::App::Store;
 use Amin::AI::Music::Sink;
 
 # One music take: build a concrete ai:music profile from the form and the saved
@@ -42,7 +42,7 @@ sub _norm ($s) {
 }
 
 sub make ($class, %f) {
-    return { err => 'HOME is not set; nowhere to keep takes.' } unless Amin::AI::Music::Store->ready;
+    return { err => 'HOME is not set; nowhere to keep takes.' } unless Amin::AI::App::Store->ready;
     my %v = map { $_ => _norm($f{$_}) } qw(style prompt lyrics);
     return { err => 'Give the track a style, a description or lyrics.' }
         unless length($v{style}) || length($v{prompt}) || length($v{lyrics});
@@ -55,15 +55,15 @@ sub make ($class, %f) {
         if length $dur && ($dur !~ /\A\d{1,3}\z/ || $dur < 5 || $dur > 600);
     my $instr = ($f{instrumental} // '') =~ /\A(?:1|on|true|yes)\z/i ? 1 : 0;
 
-    my $p = Amin::AI::Music::Store->provider;
+    my $p = Amin::AI::App::Store->provider;
     return { err => 'Set a provider in API first.' } unless length $p->{id};
-    my $key = Amin::AI::Music::Store->key;
+    my $key = Amin::AI::App::Store->key;
     return { err => 'Add a key in API first.' }
         if !length $key && ($p->{api} // '') ne 'stub';
 
     # The posted model must be one discovery found for this provider; if the
     # composer posted none, fall back to the saved selection.
-    my $cat = Amin::AI::Music::Store->catalog;
+    my $cat = Amin::AI::App::Store->catalog;
     my @known = map { $_->{id} } @{ $cat->{models} // [] };
     my $model = _norm($f{model});
     $model = $p->{music} // '' unless length $model;
@@ -72,7 +72,7 @@ sub make ($class, %f) {
         return { err => 'That model is not in the discovered catalog; pick one in the composer.' };
     }
 
-    my $dir = Amin::AI::Music::Store->takes_dir;
+    my $dir = Amin::AI::App::Store->takes_dir;
     make_path($dir) unless -d $dir;
     my $out = "$dir/" . time . '.bin';
     $out = "$dir/" . time . "-$$.bin" if -e $out;
@@ -88,8 +88,8 @@ sub make ($class, %f) {
         $res->{path} = $named if $named ne $res->{path} && !-e $named && rename $res->{path}, $named;
     }
     my $file = basename($res->{path});
-    Amin::AI::Music::Store->add_take(file => $file, mime => $res->{mime}, model => $model, %v);
-    Amin::AI::Music::Store->remember_model($model);
+    Amin::AI::App::Store->add_take(file => $file, mime => $res->{mime}, model => $model, %v);
+    Amin::AI::App::Store->remember_model($model);
     return { ok => 1, file => $file, audio => "/audio/$file", mime => $res->{mime}, model => $model };
 }
 

@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  ai: one bundle, two products.
+
+    bin/axa  (profile ai)     examples/apps/ai   # the full workspace
+    bin/axa  (profile music)  examples/apps/ai   # the music bench alone
+
+  The profile selects declarations here (a route/action naming a profile exists
+  only on that profile; naming none means both) and, by default, the machine
+  spec: machine_spec.xml for `ai`, machine_spec.music.xml for `music`.  So the
+  music-only host never has the chat actions or the chat filters in memory.
+
+  Settings, sessions and takes live in ~/.amin-ai (AMIN_AI_HOME overrides).
+  The xmlns:app declaration is repeated on every fragment root because
+  Amin::AXA::App serialises child nodes individually.
+-->
+<axa:app xmlns:axa="http://projectamin.org/ns/axa/1"
+         xmlns:app="urn:projectamin:app:ai"
+         id="io.projectamin.apps.ai"
+         name="ai">
+
+  <!-- The page: chat for `ai`, the music bench for `music`.  Shared, because
+       the page filter paints the surface its spec can expand.  `session` and
+       `tab` arrive by query (the rail and the header links are GET forms). -->
+  <axa:route path="/" method="GET">
+    <app:request xmlns:app="urn:projectamin:app:ai"
+                 take="{take}" session="{session}" tab="{tab}"
+                 sid="{sid}" csrf="{csrf}"/>
+  </axa:route>
+
+  <axa:route path="/settings" method="GET">
+    <app:request xmlns:app="urn:projectamin:app:ai" panel="settings"
+                 tab="{tab}" session="{session}" sid="{sid}" csrf="{csrf}"/>
+  </axa:route>
+
+  <!-- A take is the bytes under ~/.amin-ai/takes: one name-safe segment, no
+       traversal, so the audio element streams and seeks. -->
+  <axa:route path="/audio/:name" method="GET"
+             file="$HOME/.amin-ai/takes/:name" type="audio/mpeg"/>
+
+  <axa:action name="music.make" path="/" method="POST">
+    <app:action xmlns:app="urn:projectamin:app:ai" op="music.make"
+                style="{style}" prompt="{prompt}" lyrics="{lyrics}"
+                duration="{duration}" instrumental="{instrumental}" model="{model}"
+                sid="{sid}" csrf="{csrf}"/>
+  </axa:action>
+
+  <axa:action name="settings.save" path="/" method="POST">
+    <app:settings-save xmlns:app="urn:projectamin:app:ai"
+                       provider="{provider}" key="{key}" remove_key="{remove_key}"/>
+    <app:request xmlns:app="urn:projectamin:app:ai"
+                 provider="{provider}" sid="{sid}" csrf="{csrf}"/>
+  </axa:action>
+
+  <!-- The workspace is profile `ai` only.  A music host never loads these
+       actions, so a crafted POST meets "unknown action" rather than a filter
+       that would have to refuse.  Each mutation ends with a page request so
+       the surface repaints with the new state. -->
+  <axa:action name="chat.send" path="/" method="POST" profile="ai">
+    <app:action xmlns:app="urn:projectamin:app:ai" op="chat.send"
+                text="{text}" model="{model}" agent="{agent}" session="{session}"
+                sid="{sid}" csrf="{csrf}"/>
+  </axa:action>
+
+  <axa:action name="session.new" path="/" method="POST" profile="ai">
+    <app:session-new xmlns:app="urn:projectamin:app:ai"/>
+    <app:request xmlns:app="urn:projectamin:app:ai" tab="chat"
+                 sid="{sid}" csrf="{csrf}"/>
+  </axa:action>
+
+  <axa:action name="team.save" path="/" method="POST" profile="ai">
+    <app:team-save xmlns:app="urn:projectamin:app:ai"
+                   name="{name}" model="{model}" role="{role}"/>
+    <app:request xmlns:app="urn:projectamin:app:ai" tab="chat"
+                 sid="{sid}" csrf="{csrf}"/>
+  </axa:action>
+
+  <axa:action name="team.delete" path="/" method="POST" profile="ai">
+    <app:team-delete xmlns:app="urn:projectamin:app:ai" name="{name}"/>
+    <app:request xmlns:app="urn:projectamin:app:ai" tab="chat"
+                 sid="{sid}" csrf="{csrf}"/>
+  </axa:action>
+
+  <axa:action name="approval.resolve" path="/" method="POST" profile="ai">
+    <app:approval-resolve xmlns:app="urn:projectamin:app:ai"
+                          id="{id}" decision="{decision}"/>
+    <app:request xmlns:app="urn:projectamin:app:ai" tab="chat"
+                 sid="{sid}" csrf="{csrf}"/>
+  </axa:action>
+
+</axa:app>

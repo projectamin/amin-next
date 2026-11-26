@@ -7,7 +7,7 @@ use parent 'Amin::AI::Music::Element';
 use Amin::AXA::UI::Base qw(_short _p);
 use Amin::AI::Music::Run;
 
-# <mu:make style= prompt= lyrics= duration= instrumental= csrf=/> — one take,
+# <app:make style= prompt= lyrics= duration= instrumental= csrf=/> — one take,
 # painted while it runs.  The page places this inside the live lane: the
 # request card and a waiting card go out first, each progress update is a
 # ui:swap on the waiting card, and the finished take replaces it with a

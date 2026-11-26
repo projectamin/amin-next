@@ -5,12 +5,12 @@ use utf8;
 use experimental 'signatures';
 use parent 'Amin::AI::Music::Element';
 use Amin::AXA::UI::Base qw(_short _p);
-use Amin::AI::Music::Store;
+use Amin::AI::App::Store;
 
-# <mu:library/> — earlier takes, newest first, each with its player and a
+# <app:library/> — earlier takes, newest first, each with its player and a
 # reuse link that is a GET (the take name is in the URL).
 sub render ($self, $a) {
-    my $takes = Amin::AI::Music::Store->takes(30);
+    my $takes = Amin::AI::App::Store->takes(30);
     $self->_ui_start('section', title => 'takes');
     if (!@$takes) {
         $self->_label('No takes yet.');

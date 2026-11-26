@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  music app machine spec (explicit app contract) — the music-only product.
+
+  `bin/axa` with profile `music` on examples/apps/ai loads exactly this file.  It is the
+  same bundle and the same filter classes as the full app, with the chat and
+  tool surface left out: a music host has no chat page to render and no tool
+  actions to refuse, because they were never declared.
+-->
+<amin:machine xmlns:amin="http://projectamin.org/ns/2026/" name="music">
+  <amin:include spec="amin-core" />
+
+  <filter class="Amin::AI::App::Page" position="middle" />
+
+  <filter class="Amin::AI::Music::Header" position="middle"
+          element="header" namespace="urn:projectamin:app:ai"
+          permissions="music.provider.read" />
+  <filter class="Amin::AI::Music::Composer" position="middle"
+          element="composer" namespace="urn:projectamin:app:ai"
+          permissions="music.take.read" />
+  <filter class="Amin::AI::Music::Settings" position="middle"
+          element="settings" namespace="urn:projectamin:app:ai"
+          permissions="music.provider.read" />
+  <filter class="Amin::AI::Music::Library" position="middle"
+          element="library" namespace="urn:projectamin:app:ai"
+          permissions="music.take.read" />
+  <filter class="Amin::AI::Music::Make" position="middle"
+          element="make" namespace="urn:projectamin:app:ai"
+          permissions="music.take.make" />
+
+  <filter class="Amin::AI::Music::SettingsSave" position="begin"
+          element="settings-save" namespace="urn:projectamin:app:ai"
+          permissions="music.provider.write" />
+
+</amin:machine>

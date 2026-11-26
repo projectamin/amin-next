@@ -5,16 +5,16 @@ use utf8;
 use experimental 'signatures';
 use parent 'Amin::AI::Music::Element';
 use Amin::AXA::UI::Base qw(_p);
-use Amin::AI::Music::Store;
+use Amin::AI::App::Store;
 
-# <mu:composer style= prompt= lyrics= duration= instrumental= model= csrf=/> —
+# <app:composer style= prompt= lyrics= duration= instrumental= model= csrf=/> —
 # the one form.  Style is the genre/mood line, the description is the brief,
 # lyrics are optional multi-line text with [verse]/[chorus] markers, and the
 # model picker lists what discovery found for the saved provider.  The
 # attributes are a draft (a reused take, or what was typed before a refusal).
 sub render ($self, $a) {
-    my $p   = Amin::AI::Music::Store->provider;
-    my $cat = Amin::AI::Music::Store->catalog;
+    my $p   = Amin::AI::App::Store->provider;
+    my $cat = Amin::AI::App::Store->catalog;
     my @models = @{ $cat->{models} // [] };
     my $sel = length($a->{model} // '') ? $a->{model} : $p->{music};
 

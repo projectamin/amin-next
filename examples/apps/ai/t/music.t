@@ -10,15 +10,16 @@ use lib "$FindBin::Bin/../filters";
 
 my $home = tempdir(CLEANUP => 1);
 $ENV{HOME} = $home;
+$ENV{AMIN_APP_PROFILE} = 'music';   # this file exercises the music-only product
 
-require Amin::AI::Music::Store;
+require Amin::AI::App::Store;
 require Amin::AI::Music::Run;
-require Amin::AI::Music::Page;
+require Amin::AI::App::Page;
 require Amin::AI::Music::SettingsSave;
 require Amin::AI::Music::Catalog;
 for my $c (qw(Header Composer Settings Library Make)) { require "Amin/AI/Music/$c.pm" }
-my $Store = 'Amin::AI::Music::Store';
-my $MU = 'urn:projectamin:app:music';
+my $Store = 'Amin::AI::App::Store';
+my $MU = 'urn:projectamin:app:ai';
 my $AI = 'http://projectamin.org/ns/ai/1';
 my $BC = 'http://projectamin.org/ns/bc/';
 
@@ -48,7 +49,7 @@ is_deeply [ @$p{qw(id api base music key_set)} ],
     [ 'deepinfra', 'deepinfra', 'https://api.deepinfra.com', '', 1 ],
     'the preset supplies api and base';
 ok !exists $p->{key}, 'provider() never returns the key';
-is((stat "$home/.amin-music/provider.xml")[2] & 07777, 0600, 'provider.xml is private');
+is((stat "$home/.amin-ai/provider.xml")[2] & 07777, 0600, 'provider.xml is private');
 ok $Store->save_provider(provider => 'deepinfra')->{ok}, 'a blank key keeps the stored one';
 is $Store->key, 'sk-SECRET', '... and it is still there';
 $Store->save_provider(provider => 'deepinfra', remove_key => '1');
@@ -62,8 +63,8 @@ ok $Store->save_catalog({ provider => 'deepinfra', base => 'https://api.deepinfr
 my $cat = $Store->catalog;
 is scalar @{ $cat->{models} }, 2, 'both music models are read back';
 is $cat->{models}[0]{id}, 'ace-step', '... in order';
-like slurp("$home/.amin-music/catalog.xml"), qr/<ai:catalog[^>]*count="2"/, 'the cache records the count';
-unlike slurp("$home/.amin-music/catalog.xml"), qr/sk-SECRET/, '... and never the key';
+like slurp("$home/.amin-ai/catalog.xml"), qr/<ai:catalog[^>]*count="2"/, 'the cache records the count';
+unlike slurp("$home/.amin-ai/catalog.xml"), qr/sk-SECRET/, '... and never the key';
 
 # ── elements never render the key ──
 for my $pair ([Header => 'header'], [Composer => 'composer'], [Settings => 'settings'], [Library => 'library']) {
@@ -78,7 +79,7 @@ like run('Amin::AI::Music::Header', 'header')->all, qr/deepinfra · key set/, 'h
     my ($ps) = $set->starts('select');
     is $ps->[2]{name}, 'axa.param.provider', 'the provider is a picker';
     is_deeply [ map { $_->[2]{value} } $set->starts('option') ],
-        [qw(deepinfra openai openrouter stub)], 'the known providers are offered';
+        [qw(anthropic deepinfra openai openrouter stub)], 'the known providers are offered';
     my ($sel) = grep { $_->[2]{selected} } $set->starts('option');
     is $sel->[2]{value}, 'deepinfra', 'the saved provider is selected';
     my %sf = map { ($_->[2]{name} // '') => $_->[2] } $set->starts('field');
@@ -119,7 +120,7 @@ ok exists $f{'axa.param.instrumental'} && exists $f{'axa.param.duration'}, 'inst
 
 # ── making a take ──
 my ($seen_mode, $seen_xml);
-my $take = "$home/.amin-music/takes/seed.bin";
+my $take = "$home/.amin-ai/takes/seed.bin";
 sub fake_audio {
     my ($upd) = @_;
     return sub {
@@ -226,7 +227,7 @@ like $lib->all, qr/reuse/, '... and a reuse link';
 
 # ── Page: request, result, action ──
 {
-    my $rec = Rec->new; my $pg = Amin::AI::Music::Page->new(Handler => $rec);
+    my $rec = Rec->new; my $pg = Amin::AI::App::Page->new(Handler => $rec);
     $pg->start_element(ev($MU, 'result', ok => 0, err => 'Provider id is required.', panel => 'settings'));
     $pg->end_element(ev($MU, 'result'));
     $pg->start_element(ev($MU, 'request', provider => 'typed', csrf => 'tok'));
@@ -238,7 +239,7 @@ like $lib->all, qr/reuse/, '... and a reuse link';
     ok !scalar($rec->starts('result')), 'mu:result is consumed';
 }
 {
-    my $rec = Rec->new; my $pg = Amin::AI::Music::Page->new(Handler => $rec);
+    my $rec = Rec->new; my $pg = Amin::AI::App::Page->new(Handler => $rec);
     my ($t) = grep { $_->{style} eq 'lo-fi' } @{ $Store->takes };
     $pg->start_element(ev($MU, 'request', take => $t->{file}, csrf => 'tok'));
     $pg->end_element(ev($MU, 'request'));
@@ -247,7 +248,7 @@ like $lib->all, qr/reuse/, '... and a reuse link';
     is $c->[2]{lyrics}, "[verse]\nline <1>", '... lyrics included';
 }
 {
-    my $rec = Rec->new; my $pg = Amin::AI::Music::Page->new(Handler => $rec);
+    my $rec = Rec->new; my $pg = Amin::AI::App::Page->new(Handler => $rec);
     $pg->start_element(ev($MU, 'action', op => 'music.make', prompt => 'go', model => 'lyria', csrf => 'tok'));
     $pg->end_element(ev($MU, 'action'));
     my ($m) = $rec->starts('make');
@@ -273,27 +274,84 @@ like $lib->all, qr/reuse/, '... and a reuse link';
         provider => 'openai', key => 'sk-NEW');
     is $seen_mode, 'render', 'discovery is read-only, so render mode';
     like $seen_xml, qr/key="sk-NEW"/, 'the key rides only in the discovery profile';
-    like $seen_xml, qr{<ai:models/>}, 'the profile asks the machine for models';
+    like $seen_xml, qr{<ai:models kind="music"/>}, 'the profile asks the machine for music models';
     my ($res) = $rec->starts('result');
     is $res->[2]{ok}, 1, 'the save reports ok';
     like $res->[2]{notice}, qr/Found 1 music model/, '... and how many were found';
     my $cat = $Store->catalog;
     is $cat->{provider}, 'openai', 'the catalog records the provider';
     is $cat->{models}[0]{id}, 'lyria', '... and the discovered model';
-    unlike slurp("$home/.amin-music/catalog.xml"), qr/sk-NEW/, 'the cache never carries the key';
+    unlike slurp("$home/.amin-ai/catalog.xml"), qr/sk-NEW/, 'the cache never carries the key';
     unlike $rec->all, qr/sk-NEW/, 'the result never carries the key';
 }
 
 # ── the spec is the whole filter surface ──
 {
-    open my $fh, '<', "$FindBin::Bin/../machine_spec.xml" or die $!;
+    open my $fh, '<', "$FindBin::Bin/../machine_spec.music.xml" or die $!;
     my $spec = do { local $/; <$fh> };
-    my %decl = $spec =~ /<filter class="([\w:]+)"[^>]*?(?:element="([\w-]+)")?/g;
     ok $spec !~ /permanent/, 'nothing is permanent';
-    for my $c (qw(Header Composer Settings Library Make SettingsSave Page)) {
+    for my $c (qw(Header Composer Settings Library Make SettingsSave)) {
         like $spec, qr/class="Amin::AI::Music::$c"/, "$c is declared";
     }
+    like $spec, qr/class="Amin::AI::App::Page"/, 'the page is declared';
     is scalar(() = $spec =~ /<filter /g), 7, 'seven filters, no more';
+}
+{
+    open my $fh, '<', "$FindBin::Bin/../machine_spec.xml" or die $!;
+    my $spec = do { local $/; <$fh> };
+    like $spec, qr/class="Amin::AI::App::Page"/, 'the full spec also renders the page';
+    for my $c (qw(Header Composer Settings Library Make SettingsSave)) {
+        like $spec, qr/class="Amin::AI::Music::$c"/, "$c is in the full app too";
+    }
+    for my $c (qw(Rail Transcript Prompt Chat Activity Team SessionNew TeamSave TeamDelete ApprovalResolve)) {
+        like $spec, qr/class="Amin::AI::Chat::$c"/, "$c is in the full app";
+    }
+}
+{
+    open my $fh, '<', "$FindBin::Bin/../machine_spec.music.xml" or die $!;
+    my $spec = do { local $/; <$fh> };
+    unlike $spec, qr/Amin::AI::Chat::/, 'the music-only spec has no chat filters at all';
+}
+{
+    is $Store->profile, 'music', 'the environment selects the product';
+    local $ENV{AMIN_APP_PROFILE} = 'ai';
+    is $Store->profile, 'ai', '... and the full app by default';
+    local $ENV{AMIN_APP_PROFILE} = 'Not A Profile';
+    is $Store->profile, 'ai', 'a malformed profile falls back to ai';
+}
+
+# ── one bundle, two profiles ──
+{
+    require Amin::AXA::App;
+    my $dir = tempdir(CLEANUP => 1);
+    open my $fh, '>:raw', "$dir/axa.xml" or die $!;
+    print {$fh} <<'XML';
+<axa:app xmlns:axa="http://projectamin.org/ns/axa/1" id="t" name="t">
+  <axa:route path="/" method="GET"/>
+  <axa:route path="/bench" method="GET" profile="music"/>
+  <axa:route path="/chat" method="GET" profile="ai"/>
+  <axa:action name="music.make" path="/" method="POST"/>
+  <axa:action name="chat.send" path="/" method="POST" profile="ai"/>
+</axa:app>
+XML
+    close $fh;
+
+    my $ai = Amin::AXA::App->load($dir, profile => 'ai');
+    ok $ai->get_route('/'), 'a shared route exists on every profile';
+    ok $ai->get_route('/chat'), 'the ai profile serves its own route';
+    ok !$ai->get_route('/bench'), '... and not the other product';
+    ok $ai->action_named('chat.send'), 'the ai profile knows chat.send';
+    ok $ai->action_named('music.make'), 'shared actions remain';
+    is(scalar $ai->routes_at('/bench'), 0, 'the bench path is unknown to ai');
+
+    my $music = Amin::AXA::App->load($dir, profile => 'music');
+    ok $music->get_route('/bench'), 'the music profile serves the bench';
+    ok !$music->get_route('/chat'), '... and not the chat page';
+    ok !$music->action_named('chat.send'), 'chat.send does not exist on a music host';
+    ok $music->action_named('music.make'), 'shared actions remain';
+
+    eval { Amin::AXA::App->load($dir, profile => 'Bad Name') };
+    like $@, qr/profile must be/, 'a profile name is constrained';
 }
 
 done_testing;

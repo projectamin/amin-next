@@ -4,21 +4,21 @@ use warnings;
 use utf8;
 use experimental 'signatures';
 use parent 'Amin::AI::Music::Element';
-use Amin::AI::Music::Store;
+use Amin::AI::App::Store;
 use Amin::AXA::UI::Base qw(_p);
 
-# <mu:settings provider= csrf=/> — the provider card: pick a known hop, add its
+# <app:settings provider= csrf=/> — the provider card: pick a known hop, add its
 # key.  api/base come from the preset; models come from discovery, so they are
 # chosen in the composer, not typed here.  The key is never an input value and
 # is never rendered.
 sub render ($self, $a) {
-    my $p   = Amin::AI::Music::Store->provider;
+    my $p   = Amin::AI::App::Store->provider;
     my $sel = length($a->{provider} // '') ? $a->{provider} : $p->{id};
 
-    my @choices = map { [ $_->{id}, $_->{label} ] } @{ Amin::AI::Music::Store->presets };
+    my @choices = map { [ $_->{id}, $_->{label} ] } @{ Amin::AI::App::Store->presets };
     push @choices, [ $sel, $sel ] if length $sel && !grep { $_->[0] eq $sel } @choices;
 
-    my $cat = Amin::AI::Music::Store->catalog;
+    my $cat = Amin::AI::App::Store->catalog;
     my $n   = scalar @{ $cat->{models} // [] };
 
     $self->_ui_start('card');
@@ -40,7 +40,7 @@ sub render ($self, $a) {
         $self->_ui_end('hstack');
     });
     $self->_label($p->{key_set}
-        ? 'A key is set in ~/.amin-music/provider.xml and is never rendered.'
+        ? 'A key is set in ~/.amin-ai/provider.xml and is never rendered.'
         : 'No key is set.');
     if (length $p->{music}) {
         $self->_label("Music model: $p->{music}");

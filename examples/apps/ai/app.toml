@@ -1,0 +1,3 @@
+id = "io.projectamin.apps.ai"
+version = "0.2.0"
+description = "Amin AI: a chat workspace with sessions, tools and a music bench, served from one bundle."

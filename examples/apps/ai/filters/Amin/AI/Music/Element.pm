@@ -5,8 +5,8 @@ use utf8;
 use experimental 'signatures';
 use parent 'Amin::AXA::UI::Element';
 
-use constant MU_NS => 'urn:projectamin:app:music';
-sub app_ns     ($self) { MU_NS }
-sub app_prefix ($self) { 'mu' }
+use constant APP_NS => 'urn:projectamin:app:ai';
+sub app_ns     ($self) { APP_NS }
+sub app_prefix ($self) { 'app' }
 
 1;

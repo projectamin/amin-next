@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  ai app machine spec (explicit app contract) — the full workspace.
+
+  AXA loads only this spec.  It includes the stock Amin core filters and then
+  declares the app's own filters.  No auto-discovery or runtime merge.
+
+  The music-only product is machine_spec.music.xml: same bundle, same filters,
+  a smaller declared surface and its own routes (see axa.xml profile=).
+-->
+<amin:machine xmlns:amin="http://projectamin.org/ns/2026/" name="ai">
+  <amin:include spec="amin-core" />
+
+  <filter class="Amin::AI::App::Page" position="middle" />
+
+  <!-- the music bench -->
+  <filter class="Amin::AI::Music::Header" position="middle"
+          element="header" namespace="urn:projectamin:app:ai"
+          permissions="music.provider.read" />
+  <filter class="Amin::AI::Music::Composer" position="middle"
+          element="composer" namespace="urn:projectamin:app:ai"
+          permissions="music.take.read" />
+  <filter class="Amin::AI::Music::Settings" position="middle"
+          element="settings" namespace="urn:projectamin:app:ai"
+          permissions="music.provider.read" />
+  <filter class="Amin::AI::Music::Library" position="middle"
+          element="library" namespace="urn:projectamin:app:ai"
+          permissions="music.take.read" />
+  <filter class="Amin::AI::Music::Make" position="middle"
+          element="make" namespace="urn:projectamin:app:ai"
+          permissions="music.take.make" />
+
+  <filter class="Amin::AI::Music::SettingsSave" position="begin"
+          element="settings-save" namespace="urn:projectamin:app:ai"
+          permissions="music.provider.write" />
+
+  <!-- the workspace: sessions, the live turn, the roster, approvals -->
+  <filter class="Amin::AI::Chat::Rail" position="middle"
+          element="rail" namespace="urn:projectamin:app:ai"
+          permissions="chat.session.read" />
+  <filter class="Amin::AI::Chat::Transcript" position="middle"
+          element="transcript" namespace="urn:projectamin:app:ai"
+          permissions="chat.session.read" />
+  <filter class="Amin::AI::Chat::Prompt" position="middle"
+          element="prompt" namespace="urn:projectamin:app:ai"
+          permissions="chat.session.write" />
+  <filter class="Amin::AI::Chat::Chat" position="middle"
+          element="chat" namespace="urn:projectamin:app:ai"
+          permissions="chat.send" />
+  <filter class="Amin::AI::Chat::Activity" position="middle"
+          element="activity" namespace="urn:projectamin:app:ai"
+          permissions="chat.approval.read" />
+  <filter class="Amin::AI::Chat::Team" position="middle"
+          element="team" namespace="urn:projectamin:app:ai"
+          permissions="chat.team.read" />
+
+  <filter class="Amin::AI::Chat::SessionNew" position="begin"
+          element="session-new" namespace="urn:projectamin:app:ai"
+          permissions="chat.session.write" />
+  <filter class="Amin::AI::Chat::TeamSave" position="begin"
+          element="team-save" namespace="urn:projectamin:app:ai"
+          permissions="chat.team.write" />
+  <filter class="Amin::AI::Chat::TeamDelete" position="begin"
+          element="team-delete" namespace="urn:projectamin:app:ai"
+          permissions="chat.team.write" />
+  <filter class="Amin::AI::Chat::ApprovalResolve" position="begin"
+          element="approval-resolve" namespace="urn:projectamin:app:ai"
+          permissions="chat.approval.write" />
+
+</amin:machine>
