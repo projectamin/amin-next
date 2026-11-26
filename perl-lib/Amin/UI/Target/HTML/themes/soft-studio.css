@@ -162,14 +162,14 @@ is a horizontal stack (the workspace) opt in; the bench keeps the centered page.
 @media (min-width:801px){
 body:has(>main>.hstack){display:flex;flex-direction:column;height:100dvh;overflow:hidden}
 body:has(>main>.hstack)>nav{position:relative;flex:0 0 auto;padding:12px max(18px,calc((100% - 1440px)/2))}
-main:has(>.hstack){display:flex;flex:1 1 auto;width:100%;max-width:none;min-height:0;margin:0;padding:12px 18px 18px}
-main>.hstack{flex:1 1 auto;height:100%;min-height:0;align-items:stretch;flex-wrap:nowrap;gap:16px}
+main:has(>.hstack){display:flex;flex:1 1 auto;width:100%;max-width:none;min-height:0;margin:0;padding:12px 14px 14px}
+main>.hstack{flex:1 1 auto;height:100%;min-height:0;align-items:stretch;flex-wrap:nowrap;gap:14px}
 main>.hstack>.column{flex:1 1 0;min-width:0;min-height:0}
-main>.hstack>.column:first-child{flex:0 0 clamp(224px,20vw,286px);overflow-y:auto;padding:2px 2px 2px 0}
-main>.hstack>.column:nth-child(2){overflow:hidden}
-main>.hstack>.column:last-child{flex:0 0 clamp(282px,25vw,368px);overflow-y:auto;padding:2px 0 2px 2px}
-main>.hstack>.column:nth-child(2)>section#transcript{flex:1 1 auto;min-height:0;overflow-y:auto;padding:2px 8px 2px 2px}
-main>.hstack>.column:nth-child(2)>#activity-lane{flex:0 1 auto;max-height:52%;overflow-y:auto}
+main>.hstack>.column:first-child{flex:0 0 clamp(228px,20.5vw,292px);overflow-y:auto;padding:12px 16px 26px 10px}
+main>.hstack>.column:nth-child(2){overflow:hidden;padding:0 8px 16px}
+main>.hstack>.column:last-child{flex:0 0 clamp(286px,25.5vw,368px);overflow-y:auto;padding:12px 16px 26px 10px}
+main>.hstack>.column:nth-child(2)>section#transcript{flex:1 1 auto;min-height:0;overflow-y:auto;padding:12px 12px 22px 8px}
+main>.hstack>.column:nth-child(2)>#activity-lane{flex:0 1 auto;max-height:52%;overflow-y:auto;padding:10px 12px 16px}
 main>.hstack>.column{scrollbar-width:thin;scrollbar-color:var(--nz-line) transparent;overscroll-behavior:contain}
 main>.hstack>.column::-webkit-scrollbar{width:10px}
 main>.hstack>.column::-webkit-scrollbar-thumb{border:3px solid transparent;border-radius:999px;background:var(--nz-line);background-clip:content-box}
