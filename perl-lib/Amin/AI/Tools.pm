@@ -145,6 +145,44 @@ sub _relative ($class, $path) {
     return $rel;
 }
 
+# ── the page's window on the workspace ─────────────────────────────────
+# The panes are the user's own view, not a model call: browse returns one
+# directory's entries and project a one-line summary, both confined by the same
+# _resolve every tool uses, so a browse URL cannot walk out either.
+sub browse ($class, $rel = '.') {
+    my ($dir, $err) = $class->_resolve($rel);
+    return { ok => 0, err => $err } if $err;
+    return { ok => 0, err => 'Not a directory.' } unless -d $dir;
+    opendir my $dh, $dir or return { ok => 0, err => 'Could not read that directory.' };
+    my @names = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+    closedir $dh;
+    my @entries;
+    for my $n (@names) {
+        last if @entries >= LIST_MAX;
+        my $full   = "$dir/$n";
+        my $is_dir = -d $full && !-l $full;
+        push @entries, {
+            name => $n,
+            rel  => $class->_relative($full),
+            dir  => $is_dir ? 1 : 0,
+            size => $is_dir ? 0 : (-s $full // 0),
+        };
+    }
+    return { ok => 1, dir => $class->_relative($dir), entries => \@entries };
+}
+
+sub project ($class) {
+    my $root = $class->_root_real or return undef;
+    my $b    = $class->browse('.');
+    my @e    = @{ $b->{entries} // [] };
+    return {
+        name  => basename($root),
+        path  => $root,
+        dirs  => scalar(grep { $_->{dir} } @e),
+        files => scalar(grep { !$_->{dir} } @e),
+    };
+}
+
 # ── execution ──────────────────────────────────────────────────────────
 # { ok => 0|1, text => … } — the text is what the model reads next.
 sub run ($class, %call) {

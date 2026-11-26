@@ -56,7 +56,7 @@ sub _route ($self, $a) {
     if (%$r) { $r->{ok} ? ($notice = $r->{notice}) : ($err = $r->{err} // 'Action failed.') }
     my $panel = length($r->{panel} // '') ? $r->{panel} : ($a->{panel} // '');
     my %draft = map { $_ => ($a->{$_} // '') }
-        qw(style prompt lyrics duration instrumental provider model text agent session tab);
+        qw(style prompt lyrics duration instrumental provider model text agent session tab dir file);
     $draft{session} = $r->{session} // $a->{session} // '';
     # reuse: a take's inputs go back into the bench form (and its model if known)
     if (length($a->{take} // '') && (my $t = Amin::AI::App::Store->take($a->{take}))) {
@@ -114,7 +114,9 @@ sub _page ($self, $notice, $err, $panel, $draft, $live = undef, $want = undef) {
     }
     else {
         $self->_ui_start('hstack');
+        $self->_ui_start('column');
         $self->_app('rail', %ctx, session => $sid);
+        $self->_ui_end('column');
         $self->_ui_start('column');
         $self->_flash($notice, $err);
         $self->_app('settings', %ctx, provider => ($draft->{provider} // '')) if $panel eq 'settings';
@@ -127,6 +129,8 @@ sub _page ($self, $notice, $err, $panel, $draft, $live = undef, $want = undef) {
             map { $_ => ($draft->{$_} // '') } qw(text model agent));
         $self->_ui_end('column');
         $self->_ui_start('column');
+        $self->_app('files', %ctx, session => $sid,
+            map { $_ => ($draft->{$_} // '') } qw(dir file));
         $self->_app('activity', %ctx);
         $self->_app('team', %ctx);
         $self->_ui_end('column');

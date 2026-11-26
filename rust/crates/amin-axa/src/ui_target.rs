@@ -359,9 +359,15 @@ if(p.nodeType!==1)return;
 if(p.tagName!=='TEMPLATE')return;
 if(p.getAttribute('data-axa-swap')!==null)ap(p)
 }
+function sb(){var t=document.getElementById('transcript');if(t)t.scrollTop=t.scrollHeight}
+function sbn(){
+if(!window.requestAnimationFrame){sb();return}
+requestAnimationFrame(function(){sb();requestAnimationFrame(sb)})
+}
 function sw(){
 Array.prototype.forEach.call(document.querySelectorAll('template[data-axa-swap]'),ap);
-Array.prototype.forEach.call(document.querySelectorAll('[data-axa-md="1"]'),md1)
+Array.prototype.forEach.call(document.querySelectorAll('[data-axa-md="1"]'),md1);
+sbn()
 }
 new MutationObserver(function(ms){
 Array.prototype.forEach.call(ms,function(m){

@@ -76,6 +76,21 @@ wait on an approval gate. `Amin::AI::Tools` confines every path to
 (cgroups + landlock where the kernel provides them; it fails closed where they
 are missing).
 
+## Reasoning, and the workspace panes
+
+A model that thinks before it answers streams twice: `ai:stream channel=`
+`"reasoning"` carries the working notes, then `channel="response"` carries the
+reply. The final `ai:result` repeats both (`ai:reasoning=`, `ai:text=`), so a
+reader that arrived late still has the whole turn. The OpenAI-compatible
+adapters read `delta.reasoning` / `delta.reasoning_content`; Anthropic reads
+`thinking_delta` blocks; the offline stub scripts `reasoning` per step.
+
+The workspace page is three panes — rail (new chat, project, chats),
+conversation (transcript + live turn + composer), and documents/approvals/team
+— each scrolling on its own. The document pane is an `app:files` element: it
+lists the tools' workspace root, opens a file, and refuses any path that
+escapes it, so what the pane shows is exactly what the model may read.
+
 ## Provable Reproducibility
 
 Given identical inputs (same app bundle, same `filter registry hash`, same host firmware/OS measured-boot log), **running `amin app render ./my-shop-ui` twice on two different Amin control planes MUST produce byte-identical `provenance.xml` output before signature.** Any deviation → provenance verification fails. This is how Amin apps are "more deterministic than Nix + Docker combined."

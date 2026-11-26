@@ -16,7 +16,7 @@ $ENV{AMIN_APP_PROFILE} = 'ai';   # the full product
 require Amin::AI::App::Store;
 require Amin::AI::Chat::Run;
 require Amin::AI::App::Page;
-for my $c (qw(Rail Transcript Prompt Chat Activity Team SessionNew TeamSave TeamDelete ApprovalResolve)) {
+for my $c (qw(Rail Transcript Prompt Chat Activity Team SessionNew TeamSave TeamDelete ApprovalResolve Files)) {
     require "Amin/AI/Chat/$c.pm";
 }
 for my $c (qw(Header Composer Library Make)) { require "Amin/AI/Music/$c.pm" }
@@ -346,6 +346,94 @@ sub workspace {
     is $acall->{calls}[0]{name}, 'read', '... and the assistant turn keeps its call';
 }
 
+# ── reasoning: the model's working notes stream before the answer ──────
+{
+    my $sid = $Store->new_session->{session};
+    local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
+    local $Amin::AI::Provider::Stub::SCRIPT = [
+        { reasoning => 'Checking the notes first', text => 'They say alpha.' },
+    ];
+    my @think;
+    my $r = Amin::AI::Chat::Run->send(text => 'notes?', model => 'stub-chat', session => $sid,
+        on_reasoning => sub { push @think, $_[0] });
+    ok $r->{ok}, 'a thinking turn completes';
+    ok scalar(@think), 'reasoning streams to the caller';
+    is $r->{reasoning}, 'Checking the notes first', 'the turn reports its reasoning';
+    is $r->{text}, 'They say alpha.', '... and its answer';
+    unlike $r->{text}, qr/Checking the notes/, '... which stays out of the reply';
+}
+
+{
+    local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
+    local $Amin::AI::Provider::Stub::SCRIPT = [
+        { reasoning => 'Weighing **ping**', text => 'pong' },
+    ];
+    my $ch = run('Amin::AI::Chat::Chat', 'chat', text => 'ping', model => 'stub-chat',
+        session => $Store->current_id, csrf => 'tok');
+    my @swaps = map { $_->[2]{for} . ':' . $_->[2]{mode} } $ch->starts('swap');
+    ok scalar(grep { $_ eq 'live-thoughts:md-append' } @swaps),
+        'reasoning paints into its own leaf while the turn runs';
+    ok scalar($ch->starts('thought')), 'the finished card keeps a thoughts block';
+    like $ch->all, qr/Weighing \*\*ping\*\*/, '... holding what the model thought';
+    like $ch->all, qr/pong/, '... above the answer';
+}
+
+# ── the right pane: the project's files ────────────────────────────────
+{
+    my $ws = workspace();
+    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+
+    my $files = run('Amin::AI::Chat::Files', 'files', session => 'S1');
+    my ($sec) = $files->starts('section');
+    is $sec->[2]{id}, 'files', 'the document view is a section';
+    like $files->all, qr/notes\.txt/, 'the top level lists a file';
+    like $files->all, qr/lib/, '... and a directory';
+    unlike $files->all, qr/A path is required/, '... without asking for a path';
+
+    my $doc = run('Amin::AI::Chat::Files', 'files', session => 'S1', file => 'notes.txt');
+    like $doc->all, qr/alpha/, 'opening a file shows its text';
+
+    my $bad = run('Amin::AI::Chat::Files', 'files', session => 'S1', file => '../secret');
+    unlike $bad->all, qr/beta/, 'a path outside the workspace reads nothing';
+
+    {
+        local $ENV{AMIN_AI_WORKSPACE} = '';
+        my $none = run('Amin::AI::Chat::Files', 'files', session => 'S1');
+        like $none->all, qr/No project/, 'without a workspace the pane says so';
+    }
+}
+
+# ── the rail leads with the project, then the chats ────────────────────
+{
+    my $ws = workspace();
+    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    my $rail = run('Amin::AI::Chat::Rail', 'rail', session => '', csrf => 'tok');
+    my @ids = map { $_->[2]{id} // '' } $rail->starts('section');
+    is_deeply \@ids, [qw(project sessions)], 'the project card sits above the chat list';
+    like $rail->all, qr/1 file · 1 dirs?/, '... counting what the tools can reach';
+}
+
+# ── the transcript folds tool rounds into context, not bubbles ─────────
+{
+    my $ws  = workspace();
+    my $sid = $Store->new_session->{session};
+    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
+    local $Amin::AI::Provider::Stub::SCRIPT = [
+        { reasoning => 'Reading first', text => 'Checking.',
+          calls => [ { name => 'read', args => { path => 'notes.txt' } } ] },
+        { text => 'It says alpha.' },
+    ];
+    my $r = Amin::AI::Chat::Run->send(text => 'read', model => 'stub-chat', session => $sid);
+    ok $r->{ok}, 'a tool turn that thinks completes';
+    is $r->{reasoning}, 'Reading first', 'reasoning from the tool round is reported';
+
+    my $t = run('Amin::AI::Chat::Transcript', 'transcript', session => $sid);
+    like $t->all, qr/called read/, 'the call round names its tool';
+    like $t->all, qr/alpha/, 'the tool output is shown as context';
+    like $t->all, qr/It says alpha/, '... under the answer';
+}
+
 {
     my $ws  = workspace();
     local $ENV{AMIN_AI_WORKSPACE} = $ws;
@@ -508,8 +596,12 @@ sub workspace {
     my $rec = Rec->new; my $pg = Amin::AI::App::Page->new(Handler => $rec);
     $pg->start_element(ev($MU, 'request', csrf => 'tok'));
     $pg->end_element(ev($MU, 'request'));
-    my %app = map { ($_->[1] => $_->[2]) } $rec->starts('rail'), $rec->starts('prompt'), $rec->starts('team');
-    ok exists $app{rail} && exists $app{prompt} && exists $app{team}, 'the workspace paints the chat surface';
+    my %app = map { ($_->[1] => $_->[2]) } $rec->starts('rail'), $rec->starts('prompt'),
+        $rec->starts('team'), $rec->starts('files');
+    ok exists $app{rail} && exists $app{prompt} && exists $app{team},
+        'the workspace paints the chat surface';
+    ok exists $app{files}, '... the document view on the right';
+    is scalar($rec->starts('column')), 3, '... in three panes: rail, conversation, documents';
     ok !scalar($rec->starts('composer')), '... and not the music bench';
     my ($hd) = $rec->starts('header');
     is $hd->[2]{tab}, 'chat', 'the chat tab is the default';

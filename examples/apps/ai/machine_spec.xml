@@ -53,6 +53,9 @@
   <filter class="Amin::AI::Chat::Team" position="middle"
           element="team" namespace="urn:projectamin:app:ai"
           permissions="chat.team.read" />
+  <filter class="Amin::AI::Chat::Files" position="middle"
+          element="files" namespace="urn:projectamin:app:ai"
+          permissions="chat.session.read" />
 
   <filter class="Amin::AI::Chat::SessionNew" position="begin"
           element="session-new" namespace="urn:projectamin:app:ai"
