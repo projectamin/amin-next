@@ -20,29 +20,27 @@ sub render ($self, $a) {
 
     $self->_ui_start('card', id => 'prompt');
     $self->_form('chat.send', sub {
-        if (@$agents || @$models) {
-            $self->_ui_start('hstack');
-            if (@$agents) {
-                $self->_ui_start('vstack');
-                $self->_label('Agent');
-                $self->_select(_p('agent'), $agent,
-                    [ [ '', 'no agent' ], map { [ $_->{name}, $_->{name} ] } @$agents ]);
-                $self->_ui_end('vstack');
-            }
-            if (@$models) {
-                $self->_ui_start('vstack');
-                $self->_label('Model');
-                $self->_select(_p('model'), $model,
-                    [ map { [ $_->{id}, $_->{name} ] } @$models ]);
-                $self->_ui_end('vstack');
-            }
-            $self->_ui_end('hstack');
-        }
-        $self->_row('Message', _p('text'), $a->{text}, type => 'multiline', lines => 4,
+        $self->_row('Message', _p('text'), $a->{text}, type => 'multiline', lines => 3,
             placeholder => 'Ask, plan, or paste an error...');
         $self->_hidden(_p('session'), $a->{session} // '');
         $self->_ui_start('hstack');
-        $self->_button('send');
+        $self->_ui_start('hstack');
+        if (@$agents) {
+            $self->_ui_start('vstack');
+            $self->_label('Agent');
+            $self->_select(_p('agent'), $agent,
+                [ [ '', 'no agent' ], map { [ $_->{name}, $_->{name} ] } @$agents ]);
+            $self->_ui_end('vstack');
+        }
+        if (@$models) {
+            $self->_ui_start('vstack');
+            $self->_label('Model');
+            $self->_select(_p('model'), $model,
+                [ map { [ $_->{id}, $_->{name} ] } @$models ]);
+            $self->_ui_end('vstack');
+        }
+        $self->_ui_end('hstack');
+        $self->_ui_start('hstack');
         $self->_label('tools on · workspace confined') if Amin::AI::Tools->enabled;
         if ($agent && (my $ag = Amin::AI::App::Store->agent($agent))) {
             $self->_label(join ' · ', grep { length }
@@ -51,6 +49,8 @@ sub render ($self, $a) {
         elsif (!@$models) {
             $self->_label('No chat models discovered — save a key in API.');
         }
+        $self->_button('send');
+        $self->_ui_end('hstack');
         $self->_ui_end('hstack');
     });
     $self->_ui_end('card');
