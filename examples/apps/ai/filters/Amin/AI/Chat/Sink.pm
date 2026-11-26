@@ -6,16 +6,19 @@ use experimental 'signatures';
 use parent 'XML::SAX::Base';
 
 # The end of a chat dispatch: a SAX handler standing where the XML writer stands
-# in `amin render`.  The reply streams as ai:stream channel="response" characters
-# (handed to on_text as they arrive); ai:result says how the turn ended, and any
-# ai:call children inside it are the tools the model asked for.
+# in `amin render`.  The reply streams as ai:stream characters — channel
+# "reasoning" first when the model thinks, then "response" — handed to
+# on_reasoning / on_text as they arrive.  ai:result says how the turn ended,
+# and any ai:call children inside it are the tools the model asked for.
 
 use constant AI_NS => 'http://projectamin.org/ns/ai/1';
 
 sub new ($class, %o) {
     my $self = $class->SUPER::new();
-    $self->{on_text} = $o{on_text};
-    @$self{qw(in_stream in_res res text calls _call)} = (0, 0, undef, '', [], undef);
+    $self->{on_text}      = $o{on_text};
+    $self->{on_reasoning} = $o{on_reasoning};
+    @$self{qw(in_stream in_res res text reasoning calls _call)} =
+        ('', 0, undef, '', '', [], undef);
     return $self;
 }
 
@@ -32,7 +35,8 @@ sub start_element ($self, $el) {
     my ($ns, $ln) = ($el->{NamespaceURI} // '', $el->{LocalName} // '');
     if ($ns eq AI_NS && $ln eq 'stream') {
         my $a = _attrs($el);
-        $self->{in_stream} = 1 if ($a->{channel} // 'response') eq 'response';
+        my $c = $a->{channel} // 'response';
+        $self->{in_stream} = $c eq 'reasoning' ? 'reasoning' : 'response';
     }
     elsif ($ns eq AI_NS && $ln eq 'result') {
         @$self{qw(in_res res)} = (1, _attrs($el));
@@ -47,7 +51,7 @@ sub start_element ($self, $el) {
 sub end_element ($self, $el) {
     my ($ns, $ln) = ($el->{NamespaceURI} // '', $el->{LocalName} // '');
     if ($ns eq AI_NS && $ln eq 'stream') {
-        $self->{in_stream} = 0;
+        $self->{in_stream} = '';
     }
     elsif ($ns eq AI_NS && $ln eq 'call' && $self->{_call}) {
         push $self->{calls}->@*, delete $self->{_call};
@@ -65,7 +69,12 @@ sub characters ($self, $c) {
         $self->{_call}{args} .= $d;
         return;
     }
-    if ($self->{in_stream}) {
+    if ($self->{in_stream} eq 'reasoning') {
+        $self->{reasoning} .= $d;
+        $self->{on_reasoning}->($d, $self->{reasoning}) if $self->{on_reasoning};
+        return;
+    }
+    if ($self->{in_stream} eq 'response') {
         $self->{text} .= $d;
         $self->{on_text}->($d, $self->{text}) if $self->{on_text};
     }
@@ -73,6 +82,12 @@ sub characters ($self, $c) {
 }
 
 sub output ($self) { '' }
-sub result ($self) { +{ res => $self->{res}, text => $self->{text}, calls => $self->{calls} } }
+
+sub result ($self) {
+    my $reasoning = $self->{reasoning};
+    $reasoning = $self->{res}{reasoning} // '' unless length $reasoning;
+    return +{ res => $self->{res}, text => $self->{text},
+              reasoning => $reasoning, calls => $self->{calls} };
+}
 
 1;

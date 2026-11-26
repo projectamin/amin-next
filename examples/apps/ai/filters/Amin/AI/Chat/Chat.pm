@@ -31,6 +31,7 @@ sub render ($self, $a) {
         $self->_badge('ai');
         $self->_label(join ' · ', grep { length } $who, $model);
         $self->_ui_end('hstack');
+        $self->_leaf('thought', '', id => 'live-thoughts');
         $self->_ui_start('text', id => 'live-status');
         $self->_ui_text('thinking');
         $self->_ui_end('text');
@@ -38,24 +39,49 @@ sub render ($self, $a) {
         $self->_ui_end('card');
     });
 
-    my $t0     = Time::HiRes::time();
-    my $last_t = 0;
-    my $last_n = 0;
-    my $delta  = '';
+    my $t0       = Time::HiRes::time();
+    my $chars    = 0;
+    my $thoughts = 0;
+    my $last_t   = 0;
+    my $last_n   = 0;
+    my $delta    = '';
+    my $rt       = 0;
+    my $rn       = 0;
+    my $tdelta   = '';
+    my $paint_status = sub {
+        my $now  = Time::HiRes::time();
+        my $line = Amin::AI::Chat::Run->progress_line($chars, int($now - $t0), $thoughts);
+        $self->_swap('text', 'live-status', sub { $self->_text($line) });
+    };
     my $res = eval {
-        Amin::AI::Chat::Run->send(%$a, on_text => sub {
-            my ($d, $full) = @_;
-            $delta .= $d;
-            my $now = Time::HiRes::time();
-            return if $now - $last_t < 0.12 && length($full) - $last_n < 48;
-            $last_t = $now;
-            $last_n = length $full;
-            my $paint = $delta;
-            $delta = '';
-            my $line = Amin::AI::Chat::Run->progress_line(length $full, int($now - $t0));
-            $self->_swap('md-append', 'live-text', sub { $self->_leaf('markdown', $paint) });
-            $self->_swap('text', 'live-status', sub { $self->_text($line) });
-        });
+        Amin::AI::Chat::Run->send(%$a,
+            on_reasoning => sub {
+                my ($d, $full) = @_;
+                $tdelta .= $d;
+                $thoughts = length $full;
+                my $now = Time::HiRes::time();
+                return if $now - $rt < 0.12 && length($full) - $rn < 48;
+                $rt = $now;
+                $rn = length $full;
+                my $paint = $tdelta;
+                $tdelta = '';
+                $self->_swap('md-append', 'live-thoughts', sub { $self->_thought($paint) });
+                $paint_status->();
+            },
+            on_text => sub {
+                my ($d, $full) = @_;
+                $delta .= $d;
+                $chars = length $full;
+                my $now = Time::HiRes::time();
+                return if $now - $last_t < 0.12 && length($full) - $last_n < 48;
+                $last_t = $now;
+                $last_n = length $full;
+                my $paint = $delta;
+                $delta = '';
+                $self->_swap('md-append', 'live-text', sub { $self->_leaf('markdown', $paint) });
+                $paint_status->();
+            },
+        );
     };
     if (!$res) {
         (my $why = $@ // 'unknown error') =~ s/\s+\z//;
@@ -73,6 +99,7 @@ sub render ($self, $a) {
             $self->_label('The message was kept; send another or change the model.');
         }
         else {
+            $self->_thought($res->{reasoning}) if length($res->{reasoning} // '');
             $self->_tool_notes($res->{notes} // []);
             $self->_markdown($res->{text}) if length($res->{text} // '');
             $self->_tool_gates($res->{pending} // []);

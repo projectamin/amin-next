@@ -47,6 +47,7 @@ my %TAG = (
 my %LEAF = (
     text      => ['p'],
     markdown  => ['div', class => 'md', 'data-axa-md' => '1'],
+    thought   => ['div', class => 'md thought', 'data-axa-md' => '1'],
     label     => ['span', class => 'label'],
     badge     => ['span', class => 'badge'],
     progress  => ['progress'],

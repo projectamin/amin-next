@@ -768,4 +768,70 @@ TEN
         'TR-AI.25: ... alongside the text that came with it');
 }
 
+# ── TR-AI.26: reasoning deltas stream on their own channel ─────────────
+{
+    my $ua = FakeAminAIUA->new(sse => [
+        'data: ' . JSON::PP->new->utf8->encode(
+            { choices => [ { delta => { reasoning => 'Weighing the options' } } ] }) . "\n",
+        'data: ' . JSON::PP->new->utf8->encode(
+            { choices => [ { delta => { content => 'Here is the answer' } } ] }) . "\n",
+        "data: [DONE]\n",
+    ]);
+    {
+        local $Amin::AI::Provider::Base::UA = $ua;
+        my $out = run_ai(<<'TEN');
+  <ai:provider id="openai" base="http://127.0.0.1:9/v1" key="sk-test">
+    <ai:model id="amin-chat-7b" upstream="deepseek-r1" kind="chat">
+      <ai:chat>
+        <ai:message role="user">think it through</ai:message>
+      </ai:chat>
+    </ai:model>
+  </ai:provider>
+TEN
+        like($out, qr/<ai:stream[^>]*ai:channel="reasoning">\s*Weighing the options\s*<\/ai:stream>/,
+            'TR-AI.26: reasoning streams on its own channel');
+        like($out, qr/<ai:stream[^>]*ai:channel="response">\s*Here is the answer\s*<\/ai:stream>/,
+            'TR-AI.26: the answer follows on the response channel');
+        like($out, qr/ai:reasoning="Weighing the options"/,
+            'TR-AI.26: the result carries the reasoning too');
+        unlike($out, qr/ai:channel="reasoning"[^>]*>Weighing[^<]*Here is/,
+            'TR-AI.26: the channels do not bleed into each other');
+    }
+}
+
+# ── TR-AI.27: Anthropic thinking blocks are reasoning ──────────────────
+{
+    my @frames = (
+        { type => 'content_block_start', index => 0,
+          content_block => { type => 'thinking', thinking => '' } },
+        { type => 'content_block_delta', index => 0,
+          delta => { type => 'thinking_delta', thinking => 'Considering the turn' } },
+        { type => 'content_block_stop', index => 0 },
+        { type => 'content_block_start', index => 1,
+          content_block => { type => 'text', text => '' } },
+        { type => 'content_block_delta', index => 1,
+          delta => { type => 'text_delta', text => 'Done thinking.' } },
+        { type => 'content_block_stop', index => 1 },
+    );
+    my $ua = FakeAminAIUA->new(
+        sse => [ map { 'data: ' . JSON::PP->new->utf8->encode($_) . "\n" } @frames ],
+    );
+    {
+        local $Amin::AI::Provider::Base::UA = $ua;
+        my $out = run_ai(<<'TEN');
+  <ai:provider id="anthropic" api="anthropic" base="https://api.anthropic.com" key="sk-ant-test">
+    <ai:model id="amin-chat-anthropic" upstream="claude-sonnet-4-5" kind="chat">
+      <ai:chat>
+        <ai:message role="user">think it through</ai:message>
+      </ai:chat>
+    </ai:model>
+  </ai:provider>
+TEN
+        like($out, qr/<ai:stream[^>]*ai:channel="reasoning">\s*Considering the turn\s*<\/ai:stream>/,
+            'TR-AI.27: thinking_delta streams as reasoning');
+        like($out, qr/<ai:stream[^>]*ai:channel="response">\s*Done thinking\.\s*<\/ai:stream>/,
+            'TR-AI.27: the text block is the response');
+    }
+}
+
 done_testing();

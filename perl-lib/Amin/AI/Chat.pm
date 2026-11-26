@@ -157,11 +157,14 @@ sub on_article_close ($self, $el) {
 
     my $res = eval {
         $provider->chat(
-            messages => $msgs,
-            model    => $model,
-            tools    => $tools,
-            on_text  => sub ($delta, $full) {
-                $self->_stream_chars($delta);
+            messages     => $msgs,
+            model        => $model,
+            tools        => $tools,
+            on_text      => sub ($delta, $full) {
+                $self->_stream_chars($delta, 'response');
+            },
+            on_reasoning => sub ($delta, $full) {
+                $self->_stream_chars($delta, 'reasoning');
             },
         );
     };
@@ -173,27 +176,31 @@ sub on_article_close ($self, $el) {
         my $msg = $res->{msg} // 'chat turn failed';
         return $self->_error($model, $msg);
     }
-    my $text  = $res->{text}  // '';
-    my $calls = $res->{calls} // [];
+    my $text      = $res->{text}      // '';
+    my $reasoning = $res->{reasoning} // '';
+    my $calls     = $res->{calls}     // [];
     if (@$calls) {
-        $self->_emit_turn($model, $text, $calls);
+        $self->_emit_turn($model, $text, $calls, $reasoning);
         return;
     }
     $self->_emit_ai('result',
-        kind  => 'message',
-        model => $model,
-        chars => length $text,
-        text  => $text,
+        kind      => 'message',
+        model     => $model,
+        chars     => length $text,
+        text      => $text,
+        reasoning => $reasoning,
     );
     return;
 }
 
-# The reply is one open stream: the adapter's deltas arrive as characters and
-# the UI treats the close as "done typing".
-sub _open_stream ($self) {
+# A turn can stream two interleaved channels: the model's reasoning ("thinking")
+# arrives first, then the answer.  Opening one closes the other, so a consumer
+# sees two complete streams in order.
+sub _open_stream ($self, $channel = 'response') {
     my $h = $self->Handler or return;
-    return if $self->{_stream_open};
-    $self->{_stream_open} = 1;
+    return if ($self->{_stream_open} // '') eq $channel;
+    $self->_close_stream;
+    $self->{_stream_open} = $channel;
     $h->start_element({
         NamespaceURI => AI_NS(), LocalName => 'stream',
         Name => 'ai:stream', Prefix => 'ai',
@@ -201,16 +208,16 @@ sub _open_stream ($self) {
             '{}channel' => {
                 Name => 'ai:channel', LocalName => 'channel',
                 Prefix => 'ai', NamespaceURI => AI_NS(),
-                Value => 'response',
+                Value => $channel,
             },
         },
     });
     return;
 }
 
-sub _stream_chars ($self, $t) {
+sub _stream_chars ($self, $t, $channel = 'response') {
     return unless defined $t && length $t;
-    $self->_open_stream;
+    $self->_open_stream($channel);
     $self->Handler or return;
     $self->Handler->characters({ Data => "$t" });
     return;
@@ -229,10 +236,11 @@ sub _close_stream ($self) {
 # A turn that asks for tools: the same message result, with one ai:call child
 # per call.  The args ride as the child's character data, so a long JSON body
 # never has to survive attribute escaping.
-sub _emit_turn ($self, $model, $text, $calls) {
+sub _emit_turn ($self, $model, $text, $calls, $reasoning = '') {
     my $h = $self->Handler or return;
     my %attrs = ($self->_provenance_attrs(tier => 0), $self->_xmlns_ai_attr);
-    my %v = (kind => 'message', model => $model, chars => length $text, text => $text);
+    my %v = (kind => 'message', model => $model, chars => length $text,
+             text => $text, reasoning => $reasoning);
     for my $k (sort keys %v) {
         $attrs{"{}$k"} = {
             Name => "ai:$k", LocalName => $k, Prefix => 'ai',

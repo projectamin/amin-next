@@ -93,12 +93,13 @@ sub send ($class, %f) {
     my @decl = $tools_on ? @{ Amin::AI::Tools->declarations } : ();
 
     my @notes;
+    my $all_reasoning = '';
     for my $round (1 .. ($tools_on ? ROUNDS : 1)) {
         my $xml = _xml(
             p => $p, key => $key, model => $model, system => $system,
             messages => \@msgs, tools => \@decl,
         );
-        my $run = _dispatch($xml, $f{on_text});
+        my $run = _dispatch($xml, $f{on_text}, $f{on_reasoning});
         return { err => _redact($run->{error}, $key), session => $sid } if $run->{error};
 
         my $sink = $run->{sink};
@@ -109,6 +110,9 @@ sub send ($class, %f) {
         }
         my $reply = $sink->{text} // '';
         $reply = $res->{text} // '' unless length $reply;
+        my $think = $sink->{reasoning} // '';
+        $think = $res->{reasoning} // '' unless length $think;
+        $all_reasoning .= $think if length $think;
         my $calls = $sink->{calls} // [];
 
         if (!@$calls || !$tools_on) {
@@ -120,6 +124,7 @@ sub send ($class, %f) {
             Amin::AI::App::Store->remember_model($model, kind => 'chat');
             return {
                 ok => 1, session => $sid, text => $reply, model => $model,
+                reasoning => $all_reasoning,
                 agent => ($agent ? $agent->{name} : ''), notes => \@notes,
             };
         }
@@ -169,7 +174,8 @@ sub send ($class, %f) {
             Amin::AI::App::Store->remember_model($model, kind => 'chat');
             return {
                 ok => 1, waiting => 1, session => $sid, text => $reply,
-                model => $model, agent => ($agent ? $agent->{name} : ''),
+                model => $model, reasoning => $all_reasoning,
+                agent => ($agent ? $agent->{name} : ''),
                 notes => \@notes, pending => \@pending,
             };
         }
@@ -266,8 +272,11 @@ sub _xml (%v) {
         . "    </ai:model>\n  </ai:provider>\n</amin:profile>\n";
 }
 
-sub _dispatch ($xml, $on_text) {
-    my $sink = Amin::AI::Chat::Sink->new(on_text => $on_text);
+sub _dispatch ($xml, $on_text, $on_reasoning = undef) {
+    my $sink = Amin::AI::Chat::Sink->new(
+        on_text      => $on_text,
+        on_reasoning => $on_reasoning,
+    );
     my $timeout = 0;
     my $ok = eval {
         local $SIG{ALRM} = sub { $timeout = 1; die "timeout\n" };
@@ -300,11 +309,15 @@ sub _redact ($s, $key) {
     return $s;
 }
 
-# one line for a live turn: what the hop is doing, how much has arrived
-sub progress_line ($class, $chars, $secs) {
+# one line for a live turn: what the hop is doing, how much has arrived.
+# Thoughts count as progress before the first answer character lands.
+sub progress_line ($class, $chars, $secs, $think = 0) {
+    my $size = sub ($n) {
+        $n >= 1024 ? sprintf('%.1f KB', $n / 1024) : ($n . ' chars');
+    };
     my $state = $chars > 0 ? 'writing' : 'thinking';
-    my $size = $chars >= 1024 ? sprintf('%.1f KB', $chars / 1024) : ($chars . ' chars');
-    return join ' · ', $state, ($chars > 0 ? $size : ()), ($secs . 's');
+    my $n = $chars > 0 ? $chars : $think;
+    return join ' · ', $state, ($n > 0 ? $size->($n) : ()), ($secs . 's');
 }
 
 1;

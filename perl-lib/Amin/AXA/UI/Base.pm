@@ -66,6 +66,7 @@ sub _text     ($self, $t) { $self->_leaf('text', $t) }
 sub _label    ($self, $t) { $self->_leaf('label', $t) }
 sub _badge    ($self, $t = '') { $self->_leaf('badge', $t) }
 sub _markdown ($self, $t) { $self->_leaf('markdown', $t) }
+sub _thought  ($self, $t) { $self->_leaf('thought', $t) }
 sub _alert    ($self, $t) { return unless defined $t && length $t; $self->_leaf('alert', $t) }
 sub _button   ($self, $title) { $self->_ui_void('button', title => $title) }
 sub _link     ($self, $t, $to) { $self->_ui_void('navigate', to => $to, title => $t) }

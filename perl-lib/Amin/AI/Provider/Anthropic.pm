@@ -132,4 +132,20 @@ sub chat_text_body ($self, $obj) {
     } @$blocks;
 }
 
+# Extended thinking arrives as thinking_delta blocks before the answer text.
+sub chat_reasoning_frame ($self, $obj) {
+    return '' unless ($obj->{type} // '') eq 'content_block_delta';
+    my $d = ref $obj->{delta} eq 'HASH' ? $obj->{delta} : {};
+    return '' unless ($d->{type} // '') eq 'thinking_delta';
+    return defined $d->{thinking} && !ref $d->{thinking} ? $d->{thinking} : '';
+}
+
+sub chat_reasoning_body ($self, $obj) {
+    my $blocks = ref $obj->{content} eq 'ARRAY' ? $obj->{content} : [];
+    return join '', map {
+        ref $_ eq 'HASH' && ($_->{type} // '') eq 'thinking'
+            && defined $_->{thinking} && !ref $_->{thinking} ? $_->{thinking} : ''
+    } @$blocks;
+}
+
 1;

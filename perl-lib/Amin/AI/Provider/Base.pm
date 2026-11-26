@@ -148,6 +148,30 @@ sub chat_text_body ($self, $obj) {
     return defined $msg->{content} && !ref $msg->{content} ? $msg->{content} : '';
 }
 
+# One SSE frame → the model's reasoning ("thinking") delta, '' when none.
+# OpenAI-compatible servers disagree on the key: reasoning / reasoning_content.
+sub chat_reasoning_frame ($self, $obj) {
+    my $ch = ref $obj->{choices} eq 'ARRAY' ? $obj->{choices}[0] : undef;
+    return '' unless ref $ch eq 'HASH';
+    my $d = ref $ch->{delta}   eq 'HASH' ? $ch->{delta}
+          : ref $ch->{message} eq 'HASH' ? $ch->{message} : {};
+    for my $k (qw(reasoning reasoning_content)) {
+        return $d->{$k} if defined $d->{$k} && !ref $d->{$k} && length $d->{$k};
+    }
+    return '';
+}
+
+# A non-SSE body's reasoning text.
+sub chat_reasoning_body ($self, $obj) {
+    my $ch = ref $obj->{choices} eq 'ARRAY' ? $obj->{choices}[0] : undef;
+    return '' unless ref $ch eq 'HASH';
+    my $msg = ref $ch->{message} eq 'HASH' ? $ch->{message} : {};
+    for my $k (qw(reasoning reasoning_content)) {
+        return $msg->{$k} if defined $msg->{$k} && !ref $msg->{$k} && length $msg->{$k};
+    }
+    return '';
+}
+
 # ── tool calls on the wire ──────────────────────────────────────────────
 # Frames accumulate into $st->{tc}{index} = { id, name, args }; the args are
 # a JSON string, stitched from fragments (OpenAI) or partial_json (Anthropic).
@@ -222,8 +246,9 @@ sub chat ($self, %req) {
     my $payload = eval { JSON::PP->new->utf8->encode($body) };
     return { ok => 0, msg => 'failed to encode chat request' } unless defined $payload;
 
-    my $on_text = $req{on_text};
-    my $st = { buf => '', raw => '', text => '', err => '', tc => {} };
+    my $on_text      = $req{on_text};
+    my $on_reasoning = $req{on_reasoning};
+    my $st = { buf => '', raw => '', text => '', reasoning => '', err => '', tc => {} };
     my $res = eval {
         $self->ua->post($url, {
             headers       => $self->chat_headers,
@@ -243,6 +268,11 @@ sub chat ($self, %req) {
                         next;
                     }
                     $self->chat_tool_frame($obj, $st);
+                    my $think = $self->chat_reasoning_frame($obj);
+                    if (length $think) {
+                        $st->{reasoning} .= $think;
+                        $on_reasoning->($think, $st->{reasoning}) if $on_reasoning;
+                    }
                     my $t = $self->chat_text_frame($obj);
                     next unless length $t;
                     $st->{text} .= $t;
@@ -265,6 +295,11 @@ sub chat ($self, %req) {
             }
             $st->{text} = $self->chat_text_body($obj) if !length $st->{text};
             $st->{body_calls} = $self->chat_calls_body($obj);
+            if (!length $st->{reasoning}) {
+                my $think = $self->chat_reasoning_body($obj);
+                $st->{reasoning} = $think;
+                $on_reasoning->($think, $think) if length $think && $on_reasoning;
+            }
         }
     }
     if (!$res->{success} && !length $st->{text}) {
@@ -278,7 +313,8 @@ sub chat ($self, %req) {
         return { ok => 0, msg => length $st->{err}
             ? _clean($st->{err}, $self->{key}) : 'provider returned no text' };
     }
-    return { ok => 1, text => $st->{text}, calls => \@calls, model => $model };
+    return { ok => 1, text => $st->{text}, reasoning => $st->{reasoning},
+             calls => \@calls, model => $model };
 }
 
 # ── HTTP helpers ────────────────────────────────────────────────────────

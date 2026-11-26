@@ -79,7 +79,16 @@ sub chat ($self, %req) {
         }
     }
 
-    my $on_text = $req{on_text};
+    my $on_text      = $req{on_text};
+    my $on_reasoning = $req{on_reasoning};
+    my $reasoning = ref $step eq 'HASH' ? ($step->{reasoning} // '') : '';
+    if ($on_reasoning && length $reasoning) {
+        my $full = '';
+        for my $chunk ($reasoning =~ /(.{1,24})/gs) {
+            $full .= $chunk;
+            $on_reasoning->($chunk, $full);
+        }
+    }
     if ($on_text && length $text) {
         my $full = '';
         for my $chunk ($text =~ /(.{1,24})/gs) {
@@ -87,7 +96,8 @@ sub chat ($self, %req) {
             $on_text->($chunk, $full);
         }
     }
-    return { ok => 1, text => $text, calls => \@calls, model => $req{model} // '' };
+    return { ok => 1, text => $text, reasoning => $reasoning,
+             calls => \@calls, model => $req{model} // '' };
 }
 
 1;
