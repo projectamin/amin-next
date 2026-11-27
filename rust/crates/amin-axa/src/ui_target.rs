@@ -359,7 +359,7 @@ if(p.nodeType!==1)return;
 if(p.tagName!=='TEMPLATE')return;
 if(p.getAttribute('data-axa-swap')!==null)ap(p)
 }
-function sb(){var t=document.getElementById('transcript');if(t)t.scrollTop=t.scrollHeight}
+function sb(){var t=document.getElementById('transcript');if(t)t.scrollTop=t.scrollHeight;var a=document.getElementById('activity-lane');if(a)a.scrollTop=a.scrollHeight}
 function sbn(){
 if(!window.requestAnimationFrame){sb();return}
 requestAnimationFrame(function(){sb();requestAnimationFrame(sb)})
