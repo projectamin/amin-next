@@ -10,7 +10,7 @@ use Amin::AI::Tools;
 
 # <app:approval-resolve id= decision=/> — record the user's answer to a pending
 # tool gate.  Approval is the moment the tool runs: a write, a patch or an
-# exec executes here (still confined to the workspace, exec still behind the
+# exec executes here inside the jail the gate recorded (exec still behind the
 # sandbox), and its result is appended to the session as the tool turn the
 # model was waiting for.  Denial records that too, so the transcript says why
 # nothing happened.
@@ -26,9 +26,15 @@ sub apply ($self, $a) {
     if ($approved) {
         my $args = eval { JSON::PP->new->utf8->decode($ap->{args} // '') };
         $args = {} unless ref $args eq 'HASH';
-        my $run = Amin::AI::Tools->run(name => $ap->{tool}, args => $args);
-        $out = $run->{text} // '';
-        $out = 'The tool returned nothing.' unless length $out;
+        my $jail = Amin::AI::Tools->at($ap->{root});
+        if (!$jail) {
+            $out = 'The workspace this gate named is gone; nothing ran.';
+        }
+        else {
+            my $run = $jail->run(name => $ap->{tool}, args => $args);
+            $out = $run->{text} // '';
+            $out = 'The tool returned nothing.' unless length $out;
+        }
     }
     else {
         $out = 'Denied by the user; the tool did not run.';

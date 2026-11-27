@@ -5,6 +5,7 @@ use utf8;
 use experimental 'signatures';
 use JSON::PP;
 use Amin::AI::App::Store;
+use Amin::AI::App::Workspace;
 use Amin::AI::Chat::Sink;
 use Amin::AI::Tools;
 
@@ -14,10 +15,11 @@ use Amin::AI::Tools;
 # never written anywhere and never reaches the page stream.  The reply streams
 # to the caller as it arrives so the page can paint it.
 #
-# With a workspace configured the turn becomes a loop: the model may call
-# read-only tools, whose results go back as tool turns; write, patch and exec
-# stop the loop and wait on an approval.  The round cap keeps a model that
-# keeps calling tools from holding the request open forever.
+# With a workspace bound the turn becomes a loop: the model may call read-only
+# tools, whose results go back as tool turns; write, patch and exec stop the
+# loop and wait on an approval.  The round cap keeps a model that keeps calling
+# tools from holding the request open forever.  The workspace is the declared
+# project, or the chat's own scratch folder until a project is declared.
 
 use constant AMIN_NS => 'http://projectamin.org/ns/2026/';
 use constant AI_NS   => 'http://projectamin.org/ns/ai/1';
@@ -65,8 +67,6 @@ sub send ($class, %f) {
 
     my $agent = length($f{agent} // '') ? Amin::AI::App::Store->agent($f{agent}) : undef;
     my $system = $agent && length($agent->{role} // '') ? $agent->{role} : SYSTEM;
-    my $tools_on = Amin::AI::Tools->enabled;
-    $system .= TOOL_GUIDE if $tools_on;
 
     # The posted model must be one discovery found for this provider; an
     # agent's own model wins, then the saved chat selection.
@@ -85,12 +85,18 @@ sub send ($class, %f) {
         unless length $sid && Amin::AI::App::Store->session($sid);
     return { err => 'Could not open a chat session.' } unless length $sid;
 
+    my $ws = Amin::AI::App::Workspace->open($sid);
+    return { err => $ws->{err}, session => $sid } if $ws && length $ws->{err};
+    my $jail     = $ws ? $ws->{tools} : undef;
+    my $tools_on = $jail ? 1 : 0;
+    $system .= TOOL_GUIDE if $tools_on;
+
     my $added = Amin::AI::App::Store->append_message($sid, role => 'user', text => $text);
     return { %$added, session => $sid } if $added->{err};
 
     my $sess = Amin::AI::App::Store->session($sid) // { messages => [] };
     my @msgs = _history(@{ $sess->{messages} // [] });
-    my @decl = $tools_on ? @{ Amin::AI::Tools->declarations } : ();
+    my @decl = $tools_on ? @{ $jail->declarations } : ();
 
     my @notes;
     my $all_reasoning = '';
@@ -154,6 +160,7 @@ sub send ($class, %f) {
                     session => $sid,
                     call    => $c->{id},
                     args    => $c->{args},
+                    root    => $ws->{path},
                 );
                 if ($ap->{ok}) {
                     push @pending, { %note, approval => $ap->{id} };
@@ -163,7 +170,7 @@ sub send ($class, %f) {
                 }
                 next;
             }
-            my $r = Amin::AI::Tools->run(name => $name, args => $args);
+            my $r = $jail->run(name => $name, args => $args);
             my $out = $r->{text} // '';
             Amin::AI::App::Store->append_message($sid,
                 role => 'tool', text => $out, call_id => $c->{id}, name => $name);

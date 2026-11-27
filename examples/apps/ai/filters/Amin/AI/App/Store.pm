@@ -7,10 +7,12 @@ use XML::LibXML;
 use File::Path qw(make_path);
 use File::Basename qw(basename);
 use Encode qw(encode_utf8);
+use Cwd ();
 
 # Everything the app keeps lives in ~/.amin-ai (AMIN_AI_HOME overrides):
 #   provider.xml  the chosen provider + key (0600)
 #   catalog.xml   the music models discovered from that provider (no key)
+#   project.xml   the directory a chat works in, declared by the user
 #   takes/        finished audio, served by the /audio/:name file route
 #   takes.tsv     one line per take: time, file, mime, model, style, prompt, lyrics
 #   sessions/     chat transcripts (added with the chat surface)
@@ -55,6 +57,7 @@ sub _ccpath   ($c) { $c->home . '/catalog.chat.xml' }
 sub _tpath    ($c) { $c->home . '/takes.tsv' }
 sub _rpath    ($c) { $c->home . '/roster.xml' }
 sub _apath    ($c) { $c->home . '/approvals.xml' }
+sub _pjpath   ($c) { $c->home . '/project.xml' }
 
 sub ready ($c) { length($ENV{AMIN_AI_HOME} // '') || length($ENV{HOME} // '') ? 1 : 0 }
 
@@ -73,6 +76,43 @@ sub preset ($c, $id) {
 
 sub presets ($c) {
     return [ map { { id => $_, %{ $PRESET{$_} } } } sort keys %PRESET ];
+}
+
+# ── the project a chat works in ────────────────────────────────────────
+# A declaration, not an ambient setting: project.xml holds one absolute path
+# the user chose, and until it exists each chat works in its own scratch
+# folder.  Nothing is read from the environment.
+sub project ($c) {
+    my $path = $c->_pjpath;
+    return undef unless -f $path;
+    my $doc = _load($path) or return undef;
+    my ($root) = $doc->findnodes('/*[local-name()="project"]') or return undef;
+    my $decl = eval { $root->getAttribute('path') } // '';
+    return undef unless length $decl;
+    my $real = Cwd::realpath($decl);
+    return { path => $real, name => basename($real), declared => $decl }
+        if defined $real && -d $real;
+    return { path => $decl, name => basename($decl), declared => $decl, missing => 1 };
+}
+
+sub set_project ($c, $path) {
+    return { err => 'HOME is not set; nowhere to keep the project.' } unless $c->ready;
+    my $decl = _clean($path);
+    if (!length $decl) {
+        unlink $c->_pjpath;
+        return { ok => 1, notice => 'Closed the project; chats work in their scratch folders.' };
+    }
+    return { err => 'The project path must be absolute.' } unless $decl =~ m{\A/};
+    return { err => 'That path is too long.' } if length $decl > 4096;
+    my $real = Cwd::realpath($decl);
+    return { err => 'That folder does not exist.' } unless defined $real && -d $real;
+    my $doc = XML::LibXML->load_xml(string => '<app:project xmlns:app="' . APP_NS . '"/>');
+    my ($root) = $doc->findnodes('/*[local-name()="project"]');
+    $root->setAttribute(path => $real);
+    return { err => 'Could not write the project.' }
+        unless _save_doc($c, $c->_pjpath, $doc);
+    return { ok => 1, path => $real, name => basename($real),
+             notice => 'Opened ' . basename($real) . '.' };
 }
 
 sub _load ($path) { return eval { XML::LibXML->load_xml(location => $path, no_blanks => 1) } }
@@ -567,6 +607,7 @@ sub approvals ($c, $state = 'pending') {
             session => eval { $n->getAttribute('session') } // '',
             call    => eval { $n->getAttribute('call') } // '',
             args    => eval { $n->getAttribute('args') } // '',
+            root    => eval { $n->getAttribute('root') } // '',
         );
         next unless length $a{id};
         next if defined $state && length $state && $a{state} ne $state;
@@ -599,7 +640,7 @@ sub add_approval ($c, %a) {
     $node->setAttribute(target => $target);
     $node->setAttribute(state  => 'pending');
     $node->setAttribute(time   => time);
-    for my $kv ([ session => $a{session} ], [ call => $a{call} ]) {
+    for my $kv ([ session => $a{session} ], [ call => $a{call} ], [ root => $a{root} ]) {
         next unless defined $kv->[1] && length $kv->[1];
         $node->setAttribute($kv->[0] => _clean($kv->[1]));
     }
