@@ -8,11 +8,13 @@ use File::Path qw(make_path);
 # ═══════════════════════════════════════════════════════════════════════════
 # Amin::AI::Tools — the workspace tools a chat model may call.
 #
-# Every tool is confined to one workspace root (AMIN_AI_WORKSPACE).  Without a
-# root there are no tools at all: the model is offered nothing, so there is no
-# path to guess.  Reads are free; writes, patches and exec are gated by the
-# approvals store in the app layer — this module only executes what it is
-# handed.
+# The app layer decides which directory a chat may touch — a declared project,
+# or a per-chat scratch folder until one is declared — and binds it with
+# ->at($dir), which returns an Amin::AI::Tools::Workspace jail.  There is no
+# ambient root: nothing is read from the environment, and without a jail there
+# are no tools at all, so there is no path to guess.  Reads are free; writes,
+# patches and exec are gated by the approvals store in the app layer — this
+# module only executes what it is handed.
 #
 # exec does not fork the host shell.  It builds a profile with one
 # <amin:sandbox> scope and one <amin:exec> and runs it through the machine in
@@ -91,18 +93,32 @@ sub needs_approval ($class, $name) {
     return $name =~ /\A(?:write|patch|exec)\z/ ? 1 : 0;
 }
 
-# ── the workspace root ─────────────────────────────────────────────────
-sub root ($class) {
-    my $r = $ENV{AMIN_AI_WORKSPACE} // '';
-    return $r;
+# ── binding a jail ─────────────────────────────────────────────────────
+# The path is always explicit: the app layer passes the declared project or the
+# chat's scratch folder, and a directory that does not exist binds nothing.
+# There is deliberately no environment variable to inherit.
+sub at ($class, $path) {
+    return undef unless defined $path && length $path;
+    return undef if $path =~ /\0/;
+    my $real = Cwd::realpath($path);
+    return undef unless defined $real && -d $real;
+    return bless { root => $real }, 'Amin::AI::Tools::Workspace';
 }
 
-sub enabled ($class) { $class->_root_real ? 1 : 0 }
+sub root ($self) {
+    my $root = ref $self ? ($self->{root} // '') : '';
+    return '' unless length $root;
+    my $real = Cwd::realpath($root);
+    return defined $real && -d $real ? $real : '';
+}
 
-sub _root_real ($class) {
-    my $r = $class->root;
-    return undef unless length $r;
-    my $real = Cwd::realpath($r);
+sub enabled ($self) { $self->_root_real ? 1 : 0 }
+
+sub _root_real ($self) {
+    return undef unless ref $self;
+    my $root = $self->{root} // '';
+    return undef unless length $root;
+    my $real = Cwd::realpath($root);
     return defined $real && -d $real ? $real : undef;
 }
 
@@ -111,7 +127,7 @@ sub _root_real ($class) {
 # inside the workspace cannot point the read or write outside it.
 sub _resolve ($class, $rel) {
     my $root = $class->_root_real;
-    return (undef, 'The workspace is not configured (AMIN_AI_WORKSPACE).') unless $root;
+    return (undef, 'No workspace is bound to this chat.') unless $root;
     return (undef, 'A path is required.') unless defined $rel && length $rel;
     return (undef, 'NUL byte in path.') if $rel =~ /\0/;
     return (undef, 'Absolute paths are outside the workspace.') if $rel =~ m{\A/};
@@ -271,7 +287,7 @@ sub _tool_read ($class, $a) {
 
 sub _tool_search ($class, $a) {
     my $root = $class->_root_real;
-    return { ok => 0, text => 'The workspace is not configured (AMIN_AI_WORKSPACE).' } unless $root;
+    return { ok => 0, text => 'No workspace is bound to this chat.' } unless $root;
     my $pat = $a->{pattern} // '';
     return { ok => 0, text => 'A pattern is required.' } unless length $pat;
     my $re = eval { qr/$pat/ };
@@ -363,7 +379,7 @@ sub _tool_patch ($class, $a) {
 
 sub _tool_exec ($class, $a) {
     my $root = $class->_root_real;
-    return { ok => 0, text => 'The workspace is not configured (AMIN_AI_WORKSPACE).' } unless $root;
+    return { ok => 0, text => 'No workspace is bound to this chat.' } unless $root;
     my $argv = $a->{argv};
     return { ok => 0, text => 'argv must be a non-empty array of strings.' }
         unless ref $argv eq 'ARRAY' && @$argv && @$argv <= 64;
@@ -496,6 +512,17 @@ sub summary ($class, $name, $args) {
     return sprintf('%s %s', $name, $target) if $name eq 'write' || $name eq 'patch';
     return sprintf('%s %s', $name, $target);
 }
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Amin::AI::Tools::Workspace — one bound directory and the tools that act in
+# it.  It is the declaration class above, but bound: every path the model
+# supplies resolves against {root} and nothing else.
+# ═══════════════════════════════════════════════════════════════════════════
+package Amin::AI::Tools::Workspace;
+use v5.38; use warnings; use utf8; use experimental 'signatures';
+our @ISA = ('Amin::AI::Tools');
+
+1;
 
 # ── the SAX sink exec runs into ────────────────────────────────────────
 package Amin::AI::Tools::Sink;
