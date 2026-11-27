@@ -71,8 +71,16 @@ A chat turn may ask for workspace tools. The declarations travel through the
 profile as `<ai:tools>`; the model's request comes back as
 `<ai:call id= name=>{…json…}</ai:call>` inside the message result. `list`,
 `read` and `search` run inline; `write`, `patch` and `exec` stop the turn and
-wait on an approval gate. `Amin::AI::Tools` confines every path to
-`AMIN_AI_WORKSPACE` and runs `exec` through the machine as a sandboxed profile
+wait on an approval gate. The gate records the jail it was asked in, and
+approval executes there — once, where the user said yes.
+
+A chat's workspace is explicit, never ambient. `Amin::AI::App::Store` keeps a
+declared project in `project.xml` (one absolute path the user opens from the
+rail); until one is declared, each chat works in its own scratch folder under
+the system temp dir, `amin-ai-<session>`. `Amin::AI::App::Workspace` resolves
+that choice and `Amin::AI::Tools->at($dir)` binds it: every path the model
+supplies resolves inside that one directory, and without a jail the model is
+offered no tools. `exec` runs through the machine as a sandboxed profile
 (cgroups + landlock where the kernel provides them; it fails closed where they
 are missing).
 
@@ -87,9 +95,12 @@ adapters read `delta.reasoning` / `delta.reasoning_content`; Anthropic reads
 
 The workspace page is three panes — rail (new chat, project, chats),
 conversation (transcript + live turn + composer), and documents/approvals/team
-— each scrolling on its own. The document pane is an `app:files` element: it
-lists the tools' workspace root, opens a file, and refuses any path that
-escapes it, so what the pane shows is exactly what the model may read.
+— each scrolling on its own. The rail always opens with the workspace card:
+the declared project with a close action, or the scratch folder with the form
+that opens a project. The document pane is an `app:files` element: it names the
+project or scratch folder it shows, lists its top level, opens a file, and
+refuses any path that escapes it, so what the pane shows is exactly what the
+model may read.
 
 ## Provable Reproducibility
 

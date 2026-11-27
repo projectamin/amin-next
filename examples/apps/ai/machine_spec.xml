@@ -63,6 +63,9 @@
   <filter class="Amin::AI::Chat::TeamSave" position="begin"
           element="team-save" namespace="urn:projectamin:app:ai"
           permissions="chat.team.write" />
+  <filter class="Amin::AI::Chat::ProjectSave" position="begin"
+          element="project-save" namespace="urn:projectamin:app:ai"
+          permissions="chat.project.write" />
   <filter class="Amin::AI::Chat::TeamDelete" position="begin"
           element="team-delete" namespace="urn:projectamin:app:ai"
           permissions="chat.team.write" />

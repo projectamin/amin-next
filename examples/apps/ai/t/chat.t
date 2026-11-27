@@ -6,6 +6,7 @@ use utf8;
 use Test::More;
 use File::Temp qw(tempdir);
 use File::Path qw(make_path);
+use Cwd ();
 use FindBin;
 use lib "$FindBin::Bin/../filters";
 
@@ -14,9 +15,11 @@ $ENV{HOME} = $home;
 $ENV{AMIN_APP_PROFILE} = 'ai';   # the full product
 
 require Amin::AI::App::Store;
+require Amin::AI::App::Workspace;
 require Amin::AI::Chat::Run;
 require Amin::AI::App::Page;
-for my $c (qw(Rail Transcript Prompt Chat Activity Team SessionNew TeamSave TeamDelete ApprovalResolve Files)) {
+for my $c (qw(Rail Transcript Prompt Chat Activity Team SessionNew TeamSave TeamDelete
+              ApprovalResolve Files ProjectSave)) {
     require "Amin/AI/Chat/$c.pm";
 }
 for my $c (qw(Header Composer Library Make)) { require "Amin/AI/Music/$c.pm" }
@@ -163,7 +166,8 @@ my @deltas;
         local $Amin::AI::Chat::Run::DISPATCH = fake_reply('k');
         $t = Amin::AI::Chat::Run->send(text => 'hi', agent => 'Reviewer');
     }
-    like $seen_xml, qr{<ai:system>New role\.</ai:system>}, 'an agent supplies the system voice';
+    like $seen_xml, qr{<ai:system>New role\.\s*You can call the workspace tools},
+        'an agent supplies the system voice, with the tools guide after it';
     is $t->{agent}, 'Reviewer', 'the result names the agent';
 
     ok $Store->delete_agent('Reviewer')->{ok}, 'an agent is removed';
@@ -189,10 +193,10 @@ my @deltas;
 {
     my $cur = $Store->current_id;
     my $rail = run('Amin::AI::Chat::Rail', 'rail', session => $cur, csrf => 'tok');
-    my ($sec) = $rail->starts('section');
-    is $sec->[2]{id}, 'sessions', 'the rail is the session list';
+    my @ids = map { $_->[2]{id} // '' } $rail->starts('section');
+    is_deeply \@ids, [qw(project sessions)], 'the rail is the project card and the session list';
     my @actions = map { $_->[2]{value} } grep { ($_->[2]{name} // '') eq 'axa.action' } $rail->starts('field');
-    is_deeply \@actions, ['session.new'], 'the rail offers a new chat';
+    is_deeply \@actions, [qw(session.new project.save)], 'the rail offers a new chat and a project';
     my @open = grep { ($_->[2]{value} // '') eq $cur } $rail->starts('field');
     ok @open, 'the open session is a GET target';
     like $rail->all, qr/open/, '... and is marked open';
@@ -308,10 +312,29 @@ sub workspace {
     return $ws;
 }
 
+# The project is a declaration in the store, explicit and absolute.
+sub open_project {
+    my $r = $Store->set_project($_[0]);
+    die "could not open the project: $r->{err}" if $r->{err};
+    return $r;
+}
+sub close_project { $Store->set_project('') }
+
+# Each chat's scratch folder lives in the system temp dir; the test owns
+# everything it creates, so take it back when the run ends.
+END {
+    require File::Path;
+    my $list = eval { $Store->sessions(1000) } // [];
+    for my $s (@$list) {
+        my $d = Amin::AI::App::Workspace->scratch($s->{id});
+        File::Path::rmtree($d) if -d $d;
+    }
+}
+
 {
     my $ws  = workspace();
     my $sid = $Store->new_session->{session};
-    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    open_project($ws);
     local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
     local $Amin::AI::Provider::Stub::SCRIPT = [
         { text  => 'Let me read that.',
@@ -381,7 +404,7 @@ sub workspace {
 # ── the right pane: the project's files ────────────────────────────────
 {
     my $ws = workspace();
-    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    open_project($ws);
 
     my $files = run('Amin::AI::Chat::Files', 'files', session => 'S1');
     my ($sec) = $files->starts('section');
@@ -389,6 +412,9 @@ sub workspace {
     like $files->all, qr/notes\.txt/, 'the top level lists a file';
     like $files->all, qr/lib/, '... and a directory';
     unlike $files->all, qr/A path is required/, '... without asking for a path';
+    like $files->all, qr/◆/, '... headed by the project badge';
+    (my $pjname = Cwd::realpath($ws)) =~ s{\A.*/}{};
+    like $files->all, qr/\Q$pjname\E/, '... and its name';
 
     my $doc = run('Amin::AI::Chat::Files', 'files', session => 'S1', file => 'notes.txt');
     like $doc->all, qr/alpha/, 'opening a file shows its text';
@@ -396,28 +422,53 @@ sub workspace {
     my $bad = run('Amin::AI::Chat::Files', 'files', session => 'S1', file => '../secret');
     unlike $bad->all, qr/beta/, 'a path outside the workspace reads nothing';
 
-    {
-        local $ENV{AMIN_AI_WORKSPACE} = '';
-        my $none = run('Amin::AI::Chat::Files', 'files', session => 'S1');
-        like $none->all, qr/No project/, 'without a workspace the pane says so';
-    }
+    close_project();
+    my $sid = $Store->new_session->{session};
+    my $scratch = run('Amin::AI::Chat::Files', 'files', session => $sid);
+    like $scratch->all, qr/Scratch/, 'with no project the pane names the scratch folder';
+    like $scratch->all, qr/\Qamin-ai-\E/, '... and where it lives';
+    unlike $scratch->all, qr/notes\.txt/, '... which is not the project';
+    open_project($ws);
+}
+
+# ── a declared project that vanished refuses tools, not the chat ───────
+{
+    my $gone = tempdir(CLEANUP => 1);
+    open_project($gone);
+    rmdir $gone;
+    my $sid = $Store->new_session->{session};
+    local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
+    local $Amin::AI::Provider::Stub::SCRIPT = [ { text => 'hi' } ];
+    my $r = Amin::AI::Chat::Run->send(text => 'ping', model => 'stub-chat', session => $sid);
+    like $r->{err}, qr/is missing/, 'a missing project stops the turn';
+    my $rail = run('Amin::AI::Chat::Rail', 'rail', session => $sid, csrf => 'tok');
+    like $rail->all, qr/folder is missing/, '... and the rail says why';
+    close_project();
 }
 
 # ── the rail leads with the project, then the chats ────────────────────
 {
     my $ws = workspace();
-    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    open_project($ws);
     my $rail = run('Amin::AI::Chat::Rail', 'rail', session => '', csrf => 'tok');
     my @ids = map { $_->[2]{id} // '' } $rail->starts('section');
     is_deeply \@ids, [qw(project sessions)], 'the project card sits above the chat list';
     like $rail->all, qr/1 file · 1 dirs?/, '... counting what the tools can reach';
+    like $rail->all, qr/close project/, '... and a way to close it';
+    like $rail->all, qr/Open project/, '... beside the form that declares one';
+
+    close_project();
+    my $scr = run('Amin::AI::Chat::Rail', 'rail', session => '', csrf => 'tok');
+    like $scr->all, qr/Scratch/, 'with no project the rail names the scratch workspace';
+    like $scr->all, qr/own folder until you open a project/, '... and explains the fallback';
+    open_project($ws);
 }
 
 # ── the transcript folds tool rounds into context, not bubbles ─────────
 {
     my $ws  = workspace();
     my $sid = $Store->new_session->{session};
-    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    open_project($ws);
     local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
     local $Amin::AI::Provider::Stub::SCRIPT = [
         { reasoning => 'Reading first', text => 'Checking.',
@@ -436,7 +487,7 @@ sub workspace {
 
 {
     my $ws  = workspace();
-    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    open_project($ws);
     local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
     local $Amin::AI::Provider::Stub::SCRIPT = [
         { text  => 'Reading.',
@@ -452,7 +503,7 @@ sub workspace {
 {
     my $ws  = workspace();
     my $sid = $Store->new_session->{session};
-    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    open_project($ws);
     local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
     local $Amin::AI::Provider::Stub::SCRIPT = [
         { text  => 'Writing it.',
@@ -471,6 +522,7 @@ sub workspace {
     is $ap->{session}, $sid, 'the gate remembers its session';
     is $ap->{call}, $r->{pending}[0]{call}, '... and the call it answers';
     like $ap->{args}, qr/"out\.txt"/, '... and the arguments';
+    is $ap->{root}, Cwd::realpath($ws), '... and the jail it was asked in';
     ok !-e "$ws/out.txt", 'nothing was written before the answer';
 
     my $rec = run('Amin::AI::Chat::ApprovalResolve', 'approval-resolve',
@@ -492,7 +544,7 @@ sub workspace {
 {
     my $ws  = workspace();
     my $sid = $Store->new_session->{session};
-    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    open_project($ws);
     local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
     local $Amin::AI::Provider::Stub::SCRIPT = [
         { text  => 'Writing it.',
@@ -512,7 +564,7 @@ sub workspace {
 }
 
 {
-    local $ENV{AMIN_AI_WORKSPACE} = workspace();
+    close_project();
     local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
     local $Amin::AI::Provider::Stub::SCRIPT =
         [ map { { text => "round $_", calls => [ { name => 'list', args => { path => '.' } } ] } }
@@ -524,7 +576,7 @@ sub workspace {
 {
     my $ws  = workspace();
     my $sid = $Store->new_session->{session};
-    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    open_project($ws);
     local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
     local $Amin::AI::Provider::Stub::SCRIPT = [
         { text  => 'Reading and writing.',
@@ -548,15 +600,21 @@ sub workspace {
 }
 
 {
-    local $ENV{AMIN_AI_WORKSPACE} = workspace();
+    my $ws = workspace();
+    open_project($ws);
     my $pr = run('Amin::AI::Chat::Prompt', 'prompt', csrf => 'tok', session => 'S1');
     like $pr->all, qr/tools on/, 'the composer says the tools are on';
-    like $pr->all, qr/workspace confined/, '... and confined';
+    like $pr->all, qr/tools on · project \S+/, '... naming the project';
+
+    close_project();
+    my $scr = run('Amin::AI::Chat::Prompt', 'prompt', csrf => 'tok', session => 'S1');
+    like $scr->all, qr/tools on · scratch folder/, '... or the scratch folder';
+    open_project($ws);
 }
 
 {
     my $ws  = workspace();
-    local $ENV{AMIN_AI_WORKSPACE} = $ws;
+    open_project($ws);
     local $Amin::AI::Chat::Run::DISPATCH = \&real_dispatch;
     local $Amin::AI::Provider::Stub::SCRIPT = [
         { text  => 'Running it.',
@@ -589,6 +647,17 @@ sub workspace {
     my $d = run('Amin::AI::Chat::TeamDelete', 'team-delete', name => 'Writer');
     my ($td) = $d->starts('result');
     is $td->[2]{ok}, 1, 'deleting an agent reports ok';
+
+    my $pj = run('Amin::AI::Chat::ProjectSave', 'project-save', path => workspace());
+    my ($ps) = $pj->starts('result');
+    is $ps->[2]{ok}, 1, 'declaring a project reports ok';
+    my $no = run('Amin::AI::Chat::ProjectSave', 'project-save', path => 'relative/dir');
+    my ($ns) = $no->starts('result');
+    is $ns->[2]{ok}, 0, 'a relative path is refused';
+    like $ns->[2]{err}, qr/absolute/, '... with a reason';
+    my $cl = run('Amin::AI::Chat::ProjectSave', 'project-save', path => '');
+    my ($cs) = $cl->starts('result');
+    is $cs->[2]{ok}, 1, 'an empty path closes the project';
 }
 
 # ── Page: the workspace surface ──
@@ -655,7 +724,8 @@ sub workspace {
     require Amin::AXA::App;
     my $dir = "$FindBin::Bin/..";
     my $ai = Amin::AXA::App->load($dir, profile => 'ai');
-    for my $a (qw(chat.send session.new team.save team.delete approval.resolve music.make settings.save)) {
+    for my $a (qw(chat.send session.new project.save team.save team.delete
+                  approval.resolve music.make settings.save)) {
         ok $ai->action_named($a), "the ai host knows $a";
     }
     my $music = Amin::AXA::App->load($dir, profile => 'music');

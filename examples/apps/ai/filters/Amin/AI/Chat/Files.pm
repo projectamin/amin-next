@@ -4,13 +4,13 @@ use warnings;
 use utf8;
 use experimental 'signatures';
 use parent 'Amin::AI::Chat::Element';
-use Amin::AI::Tools;
+use Amin::AI::App::Workspace;
 
 # <app:files session= dir= file=/> — the right pane's read-only window on the
-# project.  The listing is the workspace's top level; a directory opens into
+# chat's workspace: the declared project, or the chat's own scratch folder until
+# one is declared.  The listing is the jail's top level; a directory opens into
 # itself, a file shows its text.  Both URLs are GETs, and every path goes back
-# through Amin::AI::Tools' confinement, so a crafted link cannot read outside
-# the workspace the model is held to.
+# through the jail's confinement, so a crafted link cannot read outside it.
 
 sub render ($self, $a) {
     my $session = $a->{session} // '';
@@ -26,15 +26,21 @@ sub render ($self, $a) {
     };
 
     $self->_ui_start('section', id => 'files', title => 'Files');
-    if (!Amin::AI::Tools->enabled) {
-        $self->_label('No project is open.');
+    my $ws = Amin::AI::App::Workspace->open($session);
+    if (!$ws || !$ws->{tools}) {
+        $self->_label($ws && length $ws->{err} ? $ws->{err} : 'No project is open.');
         $self->_ui_end('section');
         return;
     }
+    my $jail = $ws->{tools};
+    $self->_ui_start('hstack');
+    $self->_badge($ws->{kind} eq 'project' ? '◆' : '◇');
+    $self->_label($ws->{name});
+    $self->_label(_short_path($ws->{path}));
+    $self->_ui_end('hstack');
 
     if (length $file) {
-        my $r = Amin::AI::Tools->run(
-            name => 'read', args => { path => $file, limit => 500 });
+        my $r = $jail->run(name => 'read', args => { path => $file, limit => 500 });
         $self->_ui_start('hstack');
         $self->_badge('doc');
         $self->_label(_short_path($file));
@@ -52,7 +58,7 @@ sub render ($self, $a) {
         return;
     }
 
-    my $b = Amin::AI::Tools->browse(length $dir ? $dir : '.');
+    my $b = $jail->browse(length $dir ? $dir : '.');
     if (!$b->{ok}) {
         $self->_label($b->{err} // 'Could not list the workspace.');
         $self->_ui_end('section');

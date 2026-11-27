@@ -75,6 +75,12 @@
                  sid="{sid}" csrf="{csrf}"/>
   </axa:action>
 
+  <axa:action name="project.save" path="/" method="POST" profile="ai">
+    <app:project-save xmlns:app="urn:projectamin:app:ai" path="{path}"/>
+    <app:request xmlns:app="urn:projectamin:app:ai" tab="chat"
+                 sid="{sid}" csrf="{csrf}"/>
+  </axa:action>
+
   <axa:action name="team.delete" path="/" method="POST" profile="ai">
     <app:team-delete xmlns:app="urn:projectamin:app:ai" name="{name}"/>
     <app:request xmlns:app="urn:projectamin:app:ai" tab="chat"
