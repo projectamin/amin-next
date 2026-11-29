@@ -210,6 +210,13 @@ is $T->root, Cwd::realpath($WS), '... at its real path';
         'a write names its path';
     is Amin::AI::Tools->target('exec', { argv => [qw(prove -q t/)] }), 'prove -q t/',
         'an exec names its command';
+    is Amin::AI::Tools->target('exec', { argv => ['sh', '-c', 'ls; rm -rf /'] }),
+        q{sh -c 'ls; rm -rf /'},
+        'a token with spaces or punctuation is quoted, so it cannot read as two commands';
+    is Amin::AI::Tools->target('exec', { argv => ['echo', "it's"] }), q{echo 'it'"'"'s'},
+        'an embedded single quote is escaped';
+    is Amin::AI::Tools->target('exec', { argv => [''] }), q{''},
+        'an empty token shows as an empty quoted string';
     is Amin::AI::Tools->target('search', { pattern => 'x' }), 'x',
         'a search names its pattern';
     is Amin::AI::Tools->summary('write', { path => 'a.pm' }), 'write a.pm',

@@ -500,9 +500,20 @@ sub target ($class, $name, $args) {
     return $args->{pattern} // '' if $name eq 'search';
     if ($name eq 'exec') {
         my $argv = $args->{argv};
-        return ref $argv eq 'ARRAY' ? join(' ', @$argv) : '';
+        return ref $argv eq 'ARRAY' ? join(' ', map { _arg($_) } @$argv) : '';
     }
     return '';
+}
+
+# A gate label must read the way the command will run: one token containing
+# spaces must not look like two commands.  Plain words stay bare; anything
+# else is POSIX single-quoted, with embedded quotes escaped.
+sub _arg ($s) {
+    $s = '' unless defined $s;
+    return q{''} unless length $s;
+    return $s if $s =~ m{\A[A-Za-z0-9_.,:/@%+=-]+\z};
+    (my $q = $s) =~ s/'/'"'"'/g;
+    return qq{'} . $q . qq{'};
 }
 
 sub summary ($class, $name, $args) {
