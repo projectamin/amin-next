@@ -327,6 +327,16 @@
        ui: subtree through in full — while an unknown kind is a logged error
        and its subtree dropped (fail-closed, independent of the render target). -->
   <filter class="Amin::Filter::UI::Guard" position="late" namespace="http://projectamin.org/ns/ui/1" />
+  <!-- ui: authority.  A response is a stream — the consumer acts on element N
+       before the document ends — so trust is decided per element against the
+       request's grant, ahead of every render filter.  Actionable kinds (swap,
+       navigate, form controls, media fetch) must be named by the grant; the
+       rest of the ui: region is data and passes.  No grant declared ⇒ the
+       filter is inert; an explicitly empty grant seals the document, and a
+       refusal drops the subtree and emits amin:status exit_kind=
+       "ui_out_of_grant" in place.  Supplied per request as `ui_grant` to
+       Dispatcher->new/run (overriding a spec-declared grant=). -->
+  <filter class="Amin::Filter::UI::Authority" position="late" namespace="http://projectamin.org/ns/ui/1" />
   <!-- ui: which dialect renders a target is a contract fact, not a class-name
        rule in the Dispatcher.  The Dispatcher builds the shared render context
        from this and injects it into the ui: element filters as `Render`. -->

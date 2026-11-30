@@ -607,7 +607,9 @@ Rules:
   task-13 spec.
 - Anonymous is a distinct principal with an explicit grant set
   (`action:public.*`), never "unchecked".
-- `ui:` needs no grant: it renders an already-authorized response (§5.7).
+- `ui:` carries no `permissions` requirement of its own — it renders an
+  already-authorized response — but its *actionable* kinds are gated per
+  element against the request's `ui:` grant (§5.7).
 
 ### 5.5 Emitted events cross a gate too
 
@@ -666,11 +668,48 @@ bypass it.
 A GET renders the same chain under the same principal, so a catalogue page
 cannot display data that the action following it would refuse to act on.
 There is no "public page, privileged action" split: if a page needs a
-token, the GET carries one. `ui:` needs no grant of its own — it is
-presentation over an already-authorized response. The one rule is that a
-binding may not reach outside the profile being rendered (§4.4's
-allow-list), so a widget cannot pull in a document the principal was never
-shown.
+token, the GET carries one. The one rule is that a binding may not reach
+outside the profile being rendered (§4.4's allow-list), so a widget cannot
+pull in a document the principal was never shown.
+
+`ui:` itself is presentation over an already-authorized response, but a
+response is a **stream**, not a document: the consumer acts on element N
+while N+1… are still arriving, so a check that waits for the end cannot
+protect element N. Presentation therefore has its own per-element gate.
+`Amin::Filter::UI::Authority` (`late`, ahead of every render filter)
+decides each **actionable** ui: element as it arrives — `swap` (DOM
+injection), `navigate`, form controls, media fetches — against a grant
+known before the stream starts. Data kinds and the rest of the stream pass
+untouched; a refusal drops that subtree and emits `-5201` /
+`exit_kind="ui_out_of_grant"` in place, and the stream continues. Grant
+terms are capability tokens scoped to what they act on (`swap:activity-lane`,
+`navigate:https`, `form:send`, `fetch:https`), `*` allows everything, and an
+unknown term only narrows. The grant is request data (`ui_grant` to
+`Dispatcher->new`/`run`), never spec data; with none declared the gate is
+inert, and an explicitly empty grant seals the document.
+
+### 5.8 Outbound trust is per element, not per document
+
+An outbound response has no trustworthy "end": a signature over the whole
+stream would either arrive too late to authorize element N or force the
+buffering that streaming exists to avoid. Trust on the outbound path is
+layered instead:
+
+- **Per element, while streaming** — the ui: authority gate above. Authority
+  is known before the stream starts and enforced as elements arrive: O(1)
+  per element, first byte unblocked. This is the only layer that can refuse
+  a mid-stream `ui:swap` before a render filter projects it.
+- **Per relay hop** — a relay cannot vouch for a document it is still
+  receiving, so it signs a plan header at the start (what it will do) and a
+  terminal chained receipt (what it did). A verifier checks the claim
+  without withholding output.
+- **Per document, only when there is a document** — a detached artifact (a
+  file, a stored profile) has a real end, so a hash + signature over the
+  bytes is exactly right there.
+
+A valid signature over a stream says nothing about whether element N was
+within the request's authority; the signature layers and the per-element
+gate answer different questions and do not replace one another.
 
 ---
 
