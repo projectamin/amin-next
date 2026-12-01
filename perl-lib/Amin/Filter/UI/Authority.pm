@@ -29,12 +29,21 @@ package Amin::Filter::UI::Authority;
 # Activation is explicit: with no `grant` at all the filter is inert (a host
 # that trusts everything it renders is unchanged).  Once a grant is supplied —
 # even an empty one — the gate is on, and an empty grant seals the document:
-# every actionable element is refused.  Refusal drops the whole subtree and
-# emits <amin:result><amin:status rc="-5201" exit_kind="ui_out_of_grant" …/>
-# in its place; the rest of the stream continues.
+# every actionable element is refused.
+#
+# A refusal ends the response, it does not skip an element.  The subtree is
+# dropped and <amin:result><amin:status rc="-5201" exit_kind="ui_out_of_grant"
+# …/></amin:result> is emitted in its place, then the document is sealed: every
+# later element is a no-op — its content never reaches the consumer and it is
+# never projected — and only the elements already forwarded are closed, so the
+# output still terminates cleanly.  One violation is enough to distrust the
+# remainder; partial trust is what a gate exists to prevent.  This mirrors the
+# command layer's fail-fast latch (Amin::Log::Standard::halt): one error is
+# logged, and nothing after it runs.
 #
 # Always present at `late`, element-agnostic, ahead of every ui: render filter
-# in the chain, so a denied element is never projected by any dialect.
+# in the chain, so a denied element is never projected by any dialect — and
+# neither is anything after it.
 
 use v5.38; use warnings; use utf8; use experimental 'signatures';
 use parent 'XML::SAX::Base';
@@ -71,12 +80,16 @@ sub _norm_qual ($cap, $qual) {
 }
 
 sub start_document ($self, $doc = {}) {
-    $self->{_skip} = 0;
+    $self->{_skip}   = 0;   # depth inside a refused subtree
+    $self->{_sealed} = 0;   # first refusal seen: later elements are no-ops
+    $self->{_sink}   = 0;   # swallowed starts still waiting for their close
+    $self->{_depth}  = 0;   # forwarded elements still open downstream
     return $self->SUPER::start_document($doc);
 }
 
 sub start_element ($self, $e) {
-    if ($self->{_skip}) { $self->{_skip}++; return }
+    if ($self->{_skip})   { $self->{_skip}++; return }
+    if ($self->{_sealed}) { $self->{_sink}++; return }
     my $ln = $e->{LocalName} // '';
     if (($e->{NamespaceURI} // '') eq $UI_NS && (my $eff = $EFFECT{$ln})) {
         my ($cap, $attr) = $eff->@*;
@@ -84,19 +97,31 @@ sub start_element ($self, $e) {
         unless ($self->_allowed($cap, $qual)) {
             $self->_deny($ln, $cap, $qual);
             $self->{_skip} = 1;
+            $self->_seal($ln);
             return;
         }
     }
+    $self->{_depth}++;
     return $self->SUPER::start_element($e);
 }
 
 sub characters ($self, $c) {
-    return if $self->{_skip};
+    return if $self->{_skip} || $self->{_sealed};
     return $self->SUPER::characters($c);
 }
 
+# After a seal only the closes of already-forwarded elements travel on: the
+# swallowed starts close into nothing, and the open ancestors reach their ends,
+# so the document is truncated at the refusal yet still well-formed.
 sub end_element ($self, $e) {
     if ($self->{_skip}) { $self->{_skip}--; return }
+    if ($self->{_sink}) { $self->{_sink}--; return }
+    if ($self->{_sealed}) {
+        return unless $self->{_depth};
+        $self->{_depth}--;
+        return $self->SUPER::end_element($e);
+    }
+    $self->{_depth}-- if $self->{_depth};
     return $self->SUPER::end_element($e);
 }
 
@@ -165,6 +190,19 @@ sub _deny ($self, $ln, $cap, $qual) {
     $self->SUPER::start_element($st);
     $self->SUPER::end_element($st);
     $self->SUPER::end_element($res);
+    return;
+}
+
+# Fail-fast, once.  The latch is local to this filter (not the shared Log's):
+# the Dispatcher's halt would forward the rest — including the refused
+# subtree's own events — straight to the output handler, so the content a
+# gate just refused would be serialized.  Sealing here instead drops it and
+# everything after it, and closes only what was already forwarded.
+sub _seal ($self, $ln) {
+    $self->{_sealed} = 1;
+    $self->Log && $self->Log->error(
+        "[halt] run aborted at the first out-of-grant element (<ui:$ln>); "
+      . 'later elements are not processed');
     return;
 }
 

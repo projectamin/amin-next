@@ -679,12 +679,16 @@ protect element N. Presentation therefore has its own per-element gate.
 `Amin::Filter::UI::Authority` (`late`, ahead of every render filter)
 decides each **actionable** ui: element as it arrives — `swap` (DOM
 injection), `navigate`, form controls, media fetches — against a grant
-known before the stream starts. Data kinds and the rest of the stream pass
-untouched; a refusal drops that subtree and emits `-5201` /
-`exit_kind="ui_out_of_grant"` in place, and the stream continues. Grant
-terms are capability tokens scoped to what they act on (`swap:activity-lane`,
-`navigate:https`, `form:send`, `fetch:https`), `*` allows everything, and an
-unknown term only narrows. The grant is request data (`ui_grant` to
+known before the stream starts. Data kinds pass untouched. A refusal
+drops that subtree, emits `-5201` / `exit_kind="ui_out_of_grant"` in its
+place, and seals the response: every later element is a no-op — never
+projected, its content never delivered — while the elements already
+forwarded still close, so the output ends well-formed. This mirrors the
+command layer's fail-fast halt: one violation ends useful output, because
+partial trust is what a gate exists to prevent. Grant terms are capability
+tokens scoped to what they act on (`swap:activity-lane`,
+`navigate:https`, `form:send`, `fetch:https`), `*` allows everything, and
+an unknown term only narrows. The grant is request data (`ui_grant` to
 `Dispatcher->new`/`run`), never spec data; with none declared the gate is
 inert, and an explicitly empty grant seals the document.
 

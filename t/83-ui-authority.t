@@ -6,7 +6,10 @@
 # each actionable ui: element (swap / navigate / form controls / media fetch)
 # against the request's grant as it arrives, before any render filter sees it:
 # a refusal drops that subtree and emits amin:status exit_kind="ui_out_of_grant"
-# in place, and the rest of the stream continues.
+# in place.  That first refusal also seals the response — every later element
+# is a no-op (never projected, its content never delivered), and only the
+# elements already forwarded are closed — the same fail-fast shape as the
+# command layer's halt latch: one error, then nothing further runs.
 #
 # No grant declared ⇒ the filter is inert (legacy hosts unchanged).  A grant,
 # even an empty one, turns the gate on; an empty grant seals the document.
@@ -127,7 +130,10 @@ sub has_start ($r, $ln) { scalar grep { $_->{ln} eq $ln } starts($r) }
     );
     ok has_start($r, 'card'), 'an empty grant leaves data kinds alone';
     ok !has_start($r, 'swap'), '... refuses an actionable kind';
-    is text($r), 'beforeafter', '... drops the refused subtree whole';
+    is text($r), 'before', '... drops the refused subtree whole';
+    ok !has_start($r, 'text'), '... and every later element is a no-op';
+    ok((grep { $_->{k} eq 'e' && $_->{ln} eq 'card' } @{ $r->{ev} }),
+        '... while the elements already open still close');
     my @st = statuses($r);
     is scalar @st, 1, '... and says so once';
     is [ @{ $st[0] }{qw(rc exit_kind element capability target)} ],
@@ -138,6 +144,9 @@ sub has_start ($r, $ln) { scalar grep { $_->{ln} eq $ln } starts($r) }
     like join("\n", @{ $log->{errors} }),
         qr/<ui:swap> refused: 'swap:activity-lane' is not in the grant/,
         'the refusal is logged';
+    like join("\n", @{ $log->{errors} }),
+        qr/\[halt\] run aborted at the first out-of-grant element \(<ui:swap>\); later elements are not processed/,
+        '... and the seal is announced once, as a halt';
 }
 
 # ── unit: a scoped grant allows only the named target ─────────────────────
@@ -167,8 +176,6 @@ sub has_start ($r, $ln) { scalar grep { $_->{ln} eq $ln } starts($r) }
     my $r = drive($f,
         { s => el($UI_NS, 'navigate', to => 'https://ok.test/') },
         { e => el($UI_NS, 'navigate') },
-        { s => el($UI_NS, 'navigate', to => 'http://plain.test/') },
-        { e => el($UI_NS, 'navigate') },
         { s => el($UI_NS, 'image', url => 'https://img.test/a.png') },
         { e => el($UI_NS, 'image') },
         { s => el($UI_NS, 'asyncimage', src => 'http://img.test/b.png') },
@@ -176,12 +183,13 @@ sub has_start ($r, $ln) { scalar grep { $_->{ln} eq $ln } starts($r) }
         { s => el($UI_NS, 'audio', src => 'https://cdn.test/c.mp3') },
         { e => el($UI_NS, 'audio') },
     );
-    my @ok = map { $_->{ln} }
-             grep { $_->{ln} ne 'status' && $_->{ln} ne 'result' } starts($r);
-    is \@ok, ['navigate', 'image', 'audio'], 'https navigation and media pass';
+    my @ok = map { $_->{ln} } grep { $_->{ns} eq $UI_NS } starts($r);
+    is \@ok, ['navigate', 'image'],
+        'https navigation and media pass, up to the first violation';
     my @st = statuses($r);
-    is scalar @st, 2, 'http navigation and http media are refused';
-    is [map { $_->{target} } @st], [qw(http http)], '... naming the scheme they wanted';
+    is scalar @st, 1, 'the http media fetch is refused';
+    is $st[0]{target}, 'http', '... naming the scheme it wanted';
+    ok !has_start($r, 'audio'), '... and the sealed stream carries nothing after it';
 }
 
 # ── unit: a bare capability allows any scope; * allows everything ─────────
@@ -225,7 +233,7 @@ sub has_start ($r, $ln) { scalar grep { $_->{ln} eq $ln } starts($r) }
         'a scoped grant refuses an element that names no target (no fallback)';
 }
 
-# ── unit: a grant may be delivered as a list, and a denial nests correctly ─
+# ── unit: a grant may be delivered as a list, and a seal closes the open ──
 {
     my $f = Amin::Filter::UI::Authority->new(Log => CapLog->new,
         grant => ['swap:ok']);
@@ -240,7 +248,10 @@ sub has_start ($r, $ln) { scalar grep { $_->{ln} eq $ln } starts($r) }
     ok has_start($r, 'swap'), 'the allowed wrapper is forwarded';
     ok !has_start($r, 'image'), '... an actionable child outside the grant is not';
     is scalar(statuses($r)), 1, '... exactly one refusal inside it';
-    like text($r), qr/peer/, '... and the wrapper\'s own content continues';
+    unlike text($r), qr/child|peer/,
+        '... the refused child and everything after it are no-ops';
+    ok((grep { $_->{k} eq 'e' && $_->{ln} eq 'swap' } @{ $r->{ev} }),
+        '... but the open wrapper still closes');
 }
 
 # ── the machine's own filter set: Guard → Authority → element fleet ──────
@@ -293,7 +304,7 @@ XML
     like $out, qr/before/,  'run(): content before the refusal arrives';
     like $out, qr/live/,    '... the allowed swap content arrives';
     unlike $out, qr/hijack/, '... the refused content never does';
-    like $out, qr/after/,   '... and the stream continues past the refusal';
+    unlike $out, qr/after/,  '... and the response is sealed at the refusal';
 }
 
 # ── mid-stream: the decision is made while the stream is open, not at EOF ─
@@ -345,7 +356,9 @@ XML
 
     my $out = text($rec);
     unlike $out, qr/hijack/, 'the refused console never reaches the consumer';
-    like $out, qr/before.*after/s, 'the stream resumes after the refusal';
+    unlike $out, qr/after/,  '... and the stream is sealed: later elements are no-ops';
+    ok((grep { $_->{k} eq 'e' && $_->{ln} eq 'card' } @{ $rec->{ev} }),
+        '... with the open card closed so the output terminates cleanly');
     my @st = statuses($rec);
     is scalar @st, 1, 'one refusal for the whole stream';
     cmp_ok(Time::HiRes::time() - $t0, '<', 1.0, 'the whole stream stays under 1 s');
