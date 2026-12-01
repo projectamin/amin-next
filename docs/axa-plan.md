@@ -629,21 +629,40 @@ so direction decides whether that matters.
 
 So the second gate sits at the **outer edge of `middle`**: first-listed
 static filter of that region, which `_build_chain` places above the
-element-scoped command candidates. `Amin::Auth::Egress` checks any `amin:`
-element it sees against the verified scope and forwards everything else
-untouched. Document-borne commands are then checked twice and emitted ones
-for the first time; the check is idempotent, so the second pass costs
-nothing and closes the gap without a second policy.
+element-scoped command candidates. `Amin::Auth::Egress` — built as a
+subclass of `Amin::Filter::Authority`, the same per-element gate that backs
+the `ui:` authority — checks every effectful element it sees against the
+request's `egress` grant and forwards everything else untouched.
+Document-borne commands are then checked twice and emitted ones for the
+first time; the check is idempotent, so the second pass costs nothing and
+closes the gap without a second policy.
+
+The effect vocabulary is closed-world and lives in the filter: `command`,
+`exec`, `spawn`, `signal`, `sandbox` (process); `net`/`lb`/`netpolicy`
+(network, qualified by vpc); `ai` (spend, qualified by element kind);
+`ucc` (money), `sec` (crypto), and `bc:object` (storage). The grant is
+request data — `egress_grant` to `Dispatcher->new`/`run`, never spec data —
+so the same filter runs anywhere and a host that does not declare one is
+unchanged. With no grant the gate is inert; with an explicitly empty one
+every effect is refused. The first out-of-grant element drops its subtree,
+emits `amin:status rc="-5121" exit_kind="out_of_grant"` in its place, and
+**seals the stream** — nothing later is projected or performed, and the
+open elements still close (§5.7's seal, applied to work rather than to
+presentation). Serving this honestly means binding the grant to the
+verified token scope: that is §5.4's `permissions` work (token v2). Until
+then a host that wants server-to-server enforcement passes the grant
+explicitly.
 
 This is the flip side of §5.4: a `permissions` requirement guards *entry*, `Egress` guards
 *synthesis*. Both are needed once filters may rewrite a profile, and
 neither is transport-specific.
 
-Tests: a `begin` filter that emits `amin:exec` from a tokenless document
-yields `-5121` and runs nothing; and a document with UI and map content
-renders unchanged, so the gate takes no false positive on the presentation
-path. How `Egress` gets the verified scope — a scope-only `ZCap`
-instantiation, or a shared request context — is an M1 decision.
+Tests (`t/84-egress-authority.t`): a `begin` filter that emits `amin:exec`
+from a tokenless document yields `-5121` and runs nothing; a document with
+data, UI and map content renders unchanged, so the gate takes no false
+positive on the presentation path; the seal stops the work after the first
+refusal; and the per-element decision costs a few hundred nanoseconds
+(measured ~0.35 µs/element), not a buffering pass.
 
 ### 5.6 What transports *do* own
 
@@ -680,7 +699,7 @@ protect element N. Presentation therefore has its own per-element gate.
 decides each **actionable** ui: element as it arrives — `swap` (DOM
 injection), `navigate`, form controls, media fetches — against a grant
 known before the stream starts. Data kinds pass untouched. A refusal
-drops that subtree, emits `-5201` / `exit_kind="ui_out_of_grant"` in its
+drops that subtree, emits `-5201` / `exit_kind="out_of_grant"` in its
 place, and seals the response: every later element is a no-op — never
 projected, its content never delivered — while the elements already
 forwarded still close, so the output ends well-formed. This mirrors the
@@ -771,6 +790,10 @@ Files:
   declared actions.
 - `perl-lib/Amin/Auth/Policy.pm` — the permanent gate: compiled
   `element → required permissions` map, per-element check, `-5121` on deny.
+- `perl-lib/Amin/Filter/Authority.pm` — the per-element grant gate (parse,
+  decide, seal) shared by the `ui:` and `egress` authorities.
+- `perl-lib/Amin/Auth/Egress.pm` — the outer-`middle` gate for effectful
+  elements (§5.5), driven by the request's `egress_grant`.
 - `perl-lib/Amin/AXA/FormCodec.pm` — form encoding → the app's own
   declared fragment. No policy, no domain knowledge (§4.2).
 - `perl-lib/Amin/Handler/BSAX.pm`, `Filter/UI/{Tree,SwiftUI,Compose}.pm`,

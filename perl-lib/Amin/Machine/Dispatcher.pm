@@ -34,7 +34,8 @@ sub new ($class, %o) {
         $self->{late_filters_enable} // { map => 1, ui => 1, ai => 1 },
         $spec->{allowed}, $spec->{filters}, undef, $self->{ui_os} // 'tty',
         $spec->{ui_dialects}, $self->{proxy},
-        $self->{map_out} // 'xml', $spec->{map_dialects}, $self->{ui_grant});
+        $self->{map_out} // 'xml', $spec->{map_dialects}, $self->{ui_grant},
+        $self->{egress_grant});
     return $self;
 }
 
@@ -383,12 +384,14 @@ sub run ($pkg_or_self, %o) {
         $self->{chain} = _build_chain($self->Handler, $self->Log, $mode, $late_en,
             $spec->{allowed}, $spec->{filters}, undef, $ui_os, $spec->{ui_dialects},
             $self->{proxy} // $o{proxy}, $o{map_out} // $self->{map_out} // 'xml',
-            $spec->{map_dialects}, $self->{ui_grant} // $o{ui_grant});
+            $spec->{map_dialects}, $self->{ui_grant} // $o{ui_grant},
+            $self->{egress_grant} // $o{egress_grant});
     } else {
         $self = bless({ Mode => $mode, Handler => $Handler, Log => $Log, machine_spec => $spec }, $pkg_or_self);
         $self->{chain} = _build_chain($self->Handler, $self->Log, $mode, $late_en,
             $spec->{allowed}, $spec->{filters}, undef, $ui_os, $spec->{ui_dialects},
-            $o{proxy}, $o{map_out} // 'xml', $spec->{map_dialects}, $o{ui_grant});
+            $o{proxy}, $o{map_out} // 'xml', $spec->{map_dialects}, $o{ui_grant},
+            $o{egress_grant});
     }
     (my $gen_file = "$gen_class.pm") =~ s{::}{/}g;
     eval { require $gen_file };
@@ -410,7 +413,7 @@ sub _filter_cfg ($meta) {
     return map { $_ => $meta->{$_} } grep { !$structural{$_} } keys %$meta;
 }
 
-sub _build_chain ($h, $l, $mode, $late_enable = {}, $allowed = undef, $spec_filters = undef, $realized = undef, $ui_os = 'tty', $ui_dialects = undef, $proxy = undef, $map_out = 'xml', $map_dialects = undef, $ui_grant = undef) {
+sub _build_chain ($h, $l, $mode, $late_enable = {}, $allowed = undef, $spec_filters = undef, $realized = undef, $ui_os = 'tty', $ui_dialects = undef, $proxy = undef, $map_out = 'xml', $map_dialects = undef, $ui_grant = undef, $egress_grant = undef) {
     my $head = $h;
     # Filters are never auto-loaded; they are always machine-spec declared.
     # When _build_chain is called directly without a spec (e.g. from tests),
@@ -533,12 +536,14 @@ sub _build_chain ($h, $l, $mode, $late_enable = {}, $allowed = undef, $spec_filt
                 my $ok = eval { require $file; 1 };   # locally scoped: no stale $@ into the loop
                 next unless $ok;
             }
-            # A request's ui: grant is request data, not spec data: when the
+            # A request's grants are request data, not spec data: when the
             # caller supplies one it overrides the spec's `grant` attribute,
-            # and only filters that declare the attribute receive it.
+            # and only authority filters (which declare grant_kind) receive it.
             my %cfg = _filter_cfg($f->{meta});
-            $cfg{grant} = $ui_grant
-                if defined $ui_grant && $f->{class}->can('grant');
+            if ($f->{class}->can('grant') && $f->{class}->can('grant_kind')) {
+                my $g = $f->{class}->grant_kind eq 'egress' ? $egress_grant : $ui_grant;
+                $cfg{grant} = $g if defined $g;
+            }
             $head = $f->{class}->new(
                 Handler => $head, Log => $l, Mode => $mode,
                 Name    => $f->{meta}{name},

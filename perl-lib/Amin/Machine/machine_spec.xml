@@ -29,6 +29,16 @@
        routed) and denied with a -7100 <amin:status> -> 429 — see
        docs/proxy-plan.md §P5. -->
   <filter class="Amin::Proxy::RateLimit" position="begin" namespace="http://projectamin.org/ns/2026/" />
+  <!-- EGRESS authority: first-listed `middle` static, so it sits at the outer
+       edge of the effect band — above every command and effect candidate the
+       region splices.  It decides each effectful element (command/exec/spawn/
+       signal/sandbox, net/lb/netpolicy, ai, ucc, sec, storage) against the
+       request's `egress_grant` as it streams: document-borne elements a second
+       time (ZCap saw them at entry; the check is idempotent), emitted ones for
+       the first time (§5.5).  Inert with no grant; an empty grant seals the
+       stream; a refusal drops the subtree, emits amin:status rc="-5121"
+       exit_kind="out_of_grant" in place, and seals (nothing later runs). -->
+  <filter class="Amin::Auth::Egress" position="middle" namespace="http://projectamin.org/ns/2026/" />
   <filter class="Amin::Command::Addr2line" position="middle" element="command" name="addr2line" namespace="http://projectamin.org/ns/2026/" />
   <filter class="Amin::Command::Ar" position="middle" element="command" name="ar" namespace="http://projectamin.org/ns/2026/" />
   <filter class="Amin::Command::As" position="middle" element="command" name="as" namespace="http://projectamin.org/ns/2026/" />
@@ -334,7 +344,7 @@
        rest of the ui: region is data and passes.  No grant declared ⇒ the
        filter is inert; an explicitly empty grant seals the document, and a
        refusal drops the subtree and emits amin:status exit_kind=
-       "ui_out_of_grant" in place.  Supplied per request as `ui_grant` to
+       "out_of_grant" in place.  Supplied per request as `ui_grant` to
        Dispatcher->new/run (overriding a spec-declared grant=). -->
   <filter class="Amin::Filter::UI::Authority" position="late" namespace="http://projectamin.org/ns/ui/1" />
   <!-- ui: which dialect renders a target is a contract fact, not a class-name

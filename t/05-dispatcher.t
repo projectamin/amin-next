@@ -66,12 +66,13 @@ isa_ok($bare_chain, ['Amin::Auth::ZCap'],
        'late=00 composes ZCap (outermost) → Cond::OS → ProfileValidator → Placement inward');
 
 my $mid = [ map { $_->{class} } $by_pos{middle}->@* ];
-is($by_pos{middle}[0]{class},  'Amin::Command::Addr2line', 'spec middle idx 0 = Addr2line (alphabetical)');
-is($by_pos{middle}[1]{class},  'Amin::Command::Ar',        'spec middle idx 1 = Ar');
-is($by_pos{middle}[2]{class},  'Amin::Command::As',        'spec middle idx 2 = As');
-is($by_pos{middle}[3]{class},  'Amin::Command::Autoconf',  'spec middle idx 3 = Autoconf');
-is($by_pos{middle}[4]{class},  'Amin::Command::Automake',  'spec middle idx 4 = Automake');
-is($by_pos{middle}[5]{class},  'Amin::Command::Autoreconf','spec middle idx 5 = Autoreconf');
+is($by_pos{middle}[0]{class},  'Amin::Auth::Egress',       'spec middle idx 0 = Auth::Egress (outer edge of the effect band; inert without a grant)');
+is($by_pos{middle}[1]{class},  'Amin::Command::Addr2line', 'spec middle idx 1 = Addr2line (alphabetical after Egress)');
+is($by_pos{middle}[2]{class},  'Amin::Command::Ar',        'spec middle idx 2 = Ar');
+is($by_pos{middle}[3]{class},  'Amin::Command::As',        'spec middle idx 3 = As');
+is($by_pos{middle}[4]{class},  'Amin::Command::Autoconf',  'spec middle idx 4 = Autoconf');
+is($by_pos{middle}[5]{class},  'Amin::Command::Automake',  'spec middle idx 5 = Automake');
+is($by_pos{middle}[6]{class},  'Amin::Command::Autoreconf','spec middle idx 6 = Autoreconf');
 my $last = $#{$by_pos{middle}};
 is($by_pos{middle}[$last-14]{class}, 'Amin::Command::Exec',    'spec middle idx -15 = Exec');
 is($by_pos{middle}[$last-13]{class}, 'Amin::Command::Spawn',   'spec middle idx -14 = Spawn');
@@ -92,8 +93,8 @@ is($by_pos{middle}[$last-1]{class},  'Amin::Filter::Crypto::Prekey',
     'spec middle idx -2 = sec::Prekey (responder role; element=prekey)');
 is($by_pos{middle}[$last]{class},   'Amin::Filter::Storage::Bitcache',
     'spec middle idx -1 = Bitcache (innermost of middle array; spec-declared)');
-is(scalar($by_pos{middle}->@*), 285,
-    'spec middle position count = 285 (268 commands incl. Download + UCC::Sales/UCC::Instruments + Exec/Spawn/Signal + Sandbox/Net + AI::Inference/Chat/Music/Models/Embed/Memory + sec::RatchetOpen/sec::Prekey×2 + Bitcache)');
+is(scalar($by_pos{middle}->@*), 286,
+    'spec middle position count = 286 (Auth::Egress + 268 commands incl. Download + UCC::Sales/UCC::Instruments + Exec/Spawn/Signal + Sandbox/Net + AI::Inference/Chat/Music/Models/Embed/Memory + sec::RatchetOpen/sec::Prekey×2 + Bitcache)');
 
 is($by_pos{begin}[0]{class}, 'Amin::Auth::ZCap',
     'spec begin idx 0 = Auth::ZCap (outermost, fires first auth boundary)');

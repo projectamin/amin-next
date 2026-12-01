@@ -5,7 +5,7 @@
 # arriving, so nothing may wait for end_document.  The gate therefore decides
 # each actionable ui: element (swap / navigate / form controls / media fetch)
 # against the request's grant as it arrives, before any render filter sees it:
-# a refusal drops that subtree and emits amin:status exit_kind="ui_out_of_grant"
+# a refusal drops that subtree and emits amin:status exit_kind="out_of_grant"
 # in place.  That first refusal also seals the response — every later element
 # is a no-op (never projected, its content never delivered), and only the
 # elements already forwarded are closed — the same fail-fast shape as the
@@ -61,8 +61,12 @@ my $UI_NS = 'http://projectamin.org/ns/ui/1';
   sub warn  { return } }
 
 sub el ($ns, $ln, %a) {
+    my $pfx = $ns eq $UI_NS          ? 'ui'
+            : $ns eq NS()            ? 'amin'
+            : $ns =~ m{/ns/([^/]+)}  ? $1 : '';
     return {
-        NamespaceURI => $ns, LocalName => $ln, Name => $ln, Prefix => '',
+        NamespaceURI => $ns, LocalName => $ln,
+        Name => (length $pfx ? "$pfx:$ln" : $ln), Prefix => $pfx,
         Attributes => {
             map {
                 ("{}$_") => {
@@ -137,7 +141,7 @@ sub has_start ($r, $ln) { scalar grep { $_->{ln} eq $ln } starts($r) }
     my @st = statuses($r);
     is scalar @st, 1, '... and says so once';
     is [ @{ $st[0] }{qw(rc exit_kind element capability target)} ],
-        ['-5201', 'ui_out_of_grant', 'swap', 'swap', 'activity-lane'],
+        ['-5201', 'out_of_grant', 'swap', 'swap', 'activity-lane'],
         '... naming the element, capability and target';
     like $st[0]{msg}, qr/outside the grant \(needs swap:activity-lane\)/,
         '... with a message a person can act on';
@@ -296,7 +300,7 @@ XML
     my @st = statuses($rec);
     is scalar @st, 1, 'run(): one refusal, in place';
     is [ @{ $st[0] }{qw(exit_kind capability target)} ],
-        ['ui_out_of_grant', 'swap', 'settings-panel'],
+        ['out_of_grant', 'swap', 'settings-panel'],
         '... naming the attempted target';
     ok !(grep { $_->{ln} eq 'swap' && ($_->{a}{for} // '') eq 'settings-panel' } starts($rec)),
         'the refused ui:swap itself is not forwarded either';
