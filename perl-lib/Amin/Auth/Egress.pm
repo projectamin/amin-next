@@ -32,11 +32,13 @@ package Amin::Auth::Egress;
 #   ai:chat              only that ai element kind
 #   sandbox              sandbox has no qualifier (bare or * only)
 #
-# The grant is request data (`egress_grant` to Dispatcher->new/run), never
-# spec data; with none declared the gate is inert, and an explicitly empty
-# grant seals the stream: every effect is refused.  Binding the grant to the
-# verified token scope is §5.4's `permissions` work (token v2); until then a
-# host that wants server-to-server enforcement passes the grant explicitly.
+# The grant is request data (`grant` to Dispatcher->new/run, shared with the
+# ui: gate — each domain ignores the other's capabilities), never spec data.
+# A verified ZCap v2 token's `permissions` replace it and are authoritative;
+# a verified v1 token (or v2 with no permissions) activates the gate empty and
+# seals the stream.  With no verified token, the host `grant` applies; with
+# neither declared the gate is inert, and an explicitly empty grant seals the
+# stream: every effect is refused.
 #
 # A refusal drops that subtree, emits amin:status rc="-5121"
 # exit_kind="out_of_grant" in its place, and seals the stream (nothing later
@@ -122,5 +124,7 @@ sub grant_modes {
     };
     return $m;
 }
+
+Amin::Filter::Authority->register_capabilities(keys %{ __PACKAGE__->grant_modes });
 
 1;

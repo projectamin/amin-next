@@ -38,6 +38,6 @@ mod error;
 pub use error::{BitcacheError, Result};
 pub use slab::{ObjRef, SlabFile};
 pub use index::{IdxEntry, ShmemIndex};
-pub use signer::{BcSignature, Keypair, SignedEnvelope, base64_encode, base64_decode, rfc3339_now, MLDSA87_SIG_LEN, MLDSA87_VK_LEN, MLDSA87_SK_LEN, ZcapGrant, zcap_token_bytes, epoch_now, mldsa87_verify, mldsa87_sign};
+pub use signer::{BcSignature, Keypair, SignedEnvelope, base64_encode, base64_decode, rfc3339_now, MLDSA87_SIG_LEN, MLDSA87_VK_LEN, MLDSA87_SK_LEN, ZcapGrant, zcap_token_bytes, zcap_token_bytes_v1, epoch_now, mldsa87_verify, mldsa87_sign};
 pub use stripe::{StripeEncoder, StripeDecoder};
 pub use trust_anchor::TrustAnchor;

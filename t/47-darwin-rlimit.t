@@ -33,6 +33,7 @@ sub build_zcap_token (%o) {
     );
     $o{max_redundancy} = 255 if $o{max_redundancy} > 255;
     require Amin::Test::ZCapSign;
+    $o{permissions} //= ['*'];
     return Amin::Test::ZCapSign::make_zcap_token(%o);
 }
 my $ZC_PERMISSIVE = build_zcap_token();

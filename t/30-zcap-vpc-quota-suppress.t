@@ -26,6 +26,7 @@ sub build_zcap_token (%o) {
         @_,
     );
     require Amin::Test::ZCapSign;
+    $o{permissions} //= ['*'];
     return Amin::Test::ZCapSign::make_zcap_token(%o);
 }
 

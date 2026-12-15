@@ -268,7 +268,7 @@ pub fn mldsa87_sign(kp: &Keypair, msg: &[u8]) -> Result<Vec<u8>> {
     Ok(b.to_vec())
 }
 
-// ── zcap.v1 boot-authority token (Amin::Auth::ZCap wire format 1:1) ─────
+// ── zcap boot-authority token (v2 permissions + legacy v1) ────────────────
 //
 // The Perl trust layer (perl-lib/Amin/Auth/ZCap.pm) is **verify-only** by
 // design; issuance lives here (rust toolchain).  Wire layout (FIPS-204 LE
@@ -278,13 +278,22 @@ pub fn mldsa87_sign(kp: &Keypair, msg: &[u8]) -> Result<Vec<u8>> {
 //         ‖ tier_cnt(le16) ‖ zone_cnt(le16) ‖ netp_cnt(le16)
 //         ‖ max_redundancy(u8) ‖ vpc_quota(le32) ‖ memory_tier(u8)
 //         ‖ tenant_len(le16) ‖ tenant ‖ tier_data ‖ zone_data ‖ netp_data
-//   tier/zone/netp_data = repeated (le16 len ‖ bytes)
+//         [v2 only: ‖ perm_cnt(le16) ‖ perm_data]
+//   tier/zone/netp/perm_data = repeated (le16 len ‖ bytes)
+//
+// v2 is identified by the trailing permission list (present iff the token has
+// bytes after netp_data; a v2 token grants nothing with an empty list).  The
+// scope buf (and signature domain tag) carries the version:
+//   v1: tiers ‖ zones ‖ netp ‖ max_red ‖ vpc_quota ‖ mem_tier ‖ "amin.zcap.v1"
+//   v2: tiers ‖ zones ‖ netp ‖ max_red ‖ vpc_quota ‖ mem_tier ‖ perms ‖ "amin.zcap.v2"
 //
 // The embedded `scope_hash` field is informational; the signature binds the
 // receiver-computed BLAKE3 **hexdigest string** (see `smsg`), matching
 // `_verify_token` exactly:
 
-/// One zcap.v1 grant — the scope fields a signer authorizes.
+/// One zcap grant — the scope fields a signer authorizes.  `permissions` is
+/// the v2 capability list (e.g. `"command:echo"`, `"navigate"`, `"*"`); the
+/// legacy v1 encoding ignores it (and verifies with no permissions).
 pub struct ZcapGrant {
     pub tiers:          Vec<String>,
     pub zones:          Vec<String>,
@@ -294,6 +303,7 @@ pub struct ZcapGrant {
     pub memory_tier:    u8,
     pub tenant_id:      String,
     pub ts:             u64,
+    pub permissions:    Vec<String>,
 }
 
 fn len_prefix16(out: &mut Vec<u8>, s: &str) {
@@ -302,8 +312,23 @@ fn len_prefix16(out: &mut Vec<u8>, s: &str) {
 }
 
 impl ZcapGrant {
-    /// Exact byte composition of the Perl `_compute_scope_hash` scope buf.
+    /// Exact byte composition of the Perl `_compute_scope_hash` scope buf (v2,
+    /// including permissions).
     pub fn scope_buf(&self) -> Vec<u8> {
+        let mut b = self.scope_buf_prefix();
+        for p in &self.permissions { len_prefix16(&mut b, p) }
+        b.extend_from_slice(b"amin.zcap.v2");
+        b
+    }
+
+    /// Legacy v1 scope buf (no permissions, `amin.zcap.v1` domain tag).
+    pub fn scope_buf_v1(&self) -> Vec<u8> {
+        let mut b = self.scope_buf_prefix();
+        b.extend_from_slice(b"amin.zcap.v1");
+        b
+    }
+
+    fn scope_buf_prefix(&self) -> Vec<u8> {
         let mut b = Vec::new();
         for t in &self.tiers       { len_prefix16(&mut b, t) }
         for z in &self.zones       { len_prefix16(&mut b, z) }
@@ -311,7 +336,6 @@ impl ZcapGrant {
         b.push(self.max_redundancy);
         b.extend_from_slice(&self.vpc_quota.to_le_bytes());
         b.push(self.memory_tier);
-        b.extend_from_slice(b"amin.zcap.v1");
         b
     }
 
@@ -323,17 +347,30 @@ impl ZcapGrant {
         blake3::hash(&self.scope_buf()).to_hex().to_string()
     }
 
-    /// Exact signed message from Perl `_verify_token`:
-    ///   local_hash_hex ‖ vk(2592) ‖ ts(le64) ‖ tenant ‖ "amin.zcap.v1"
-    pub fn smsg(&self, vk_bytes: &[u8]) -> Vec<u8> {
+    pub fn scope_hash_hex_v1(&self) -> String {
+        blake3::hash(&self.scope_buf_v1()).to_hex().to_string()
+    }
+
+    fn smsg_parts(&self, vk_bytes: &[u8], hash_hex: &str, tag: &[u8]) -> Vec<u8> {
         assert_eq!(vk_bytes.len(), MLDSA87_VK_LEN,"vk bytes must be FIPS-204 encoded VK");
         let mut m = Vec::with_capacity(64 + MLDSA87_VK_LEN + 8 + self.tenant_id.len() + 12);
-        m.extend_from_slice(self.scope_hash_hex().as_bytes());
+        m.extend_from_slice(hash_hex.as_bytes());
         m.extend_from_slice(vk_bytes);
         m.extend_from_slice(&self.ts.to_le_bytes());
         m.extend_from_slice(self.tenant_id.as_bytes());
-        m.extend_from_slice(b"amin.zcap.v1");
+        m.extend_from_slice(tag);
         m
+    }
+
+    /// Exact signed message (v2): `local_hash_hex ‖ vk(2592) ‖ ts(le64) ‖
+    /// tenant ‖ "amin.zcap.v2"`.
+    pub fn smsg(&self, vk_bytes: &[u8]) -> Vec<u8> {
+        self.smsg_parts(vk_bytes, &self.scope_hash_hex(), b"amin.zcap.v2")
+    }
+
+    /// Legacy signed message (v1).
+    pub fn smsg_v1(&self, vk_bytes: &[u8]) -> Vec<u8> {
+        self.smsg_parts(vk_bytes, &self.scope_hash_hex_v1(), b"amin.zcap.v1")
     }
 
     /// Assemble (unsigned) token wire bytes for this grant using the given
@@ -341,7 +378,7 @@ impl ZcapGrant {
     /// prepends the 4627-byte ML-DSA-87 signature).  The embedded
     /// `scope_hash` field carries the raw 32-byte BLAKE3 digest of
     /// `scope_buf` (informational — receivers recompute from parsed fields).
-    fn token_bytes_with_vk(&self, vk_bytes: &[u8]) -> Result<Vec<u8>> {
+    fn token_bytes_with_vk(&self, vk_bytes: &[u8], v2: bool) -> Result<Vec<u8>> {
         if vk_bytes.len() != MLDSA87_VK_LEN {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
                 format!("bad VK length: got {} want {}",
@@ -349,7 +386,11 @@ impl ZcapGrant {
         }
         let mut t = Vec::new();
         t.extend_from_slice(vk_bytes);
-        t.extend_from_slice(blake3::hash(&self.scope_buf()).as_bytes());
+        if v2 {
+            t.extend_from_slice(blake3::hash(&self.scope_buf()).as_bytes());
+        } else {
+            t.extend_from_slice(blake3::hash(&self.scope_buf_v1()).as_bytes());
+        }
         t.extend_from_slice(&self.ts.to_le_bytes());
         t.extend_from_slice(&(self.tiers.len() as u16).to_le_bytes());
         t.extend_from_slice(&(self.zones.len() as u16).to_le_bytes());
@@ -361,17 +402,18 @@ impl ZcapGrant {
         for t2 in &self.tiers      { len_prefix16(&mut t, t2) }
         for z  in &self.zones      { len_prefix16(&mut t, z) }
         for n  in &self.netpolicies{ len_prefix16(&mut t, n) }
+        if v2 {
+            t.extend_from_slice(&(self.permissions.len() as u16).to_le_bytes());
+            for p in &self.permissions { len_prefix16(&mut t, p) }
+        }
         Ok(t)
     }
 }
 
-/// Issue a signed zcap.v1 token from the given keypair and grant:
-/// ML-DSA-87 signature over `smsg` prepended to the grant wire bytes.
-/// Base64 encoding is the caller's choice.
-pub fn zcap_token_bytes(kp: &Keypair, g: &ZcapGrant) -> Result<Vec<u8>> {
+fn sign_token_bytes(kp: &Keypair, g: &ZcapGrant, v2: bool) -> Result<Vec<u8>> {
     use ml_dsa::SignatureEncoding;
     let vk_bytes = kp.verifying_key_bytes();
-    let smsg = g.smsg(&vk_bytes);
+    let smsg = if v2 { g.smsg(&vk_bytes) } else { g.smsg_v1(&vk_bytes) };
     let sig: Sig87 = Signer::<Sig87>::try_sign(&kp.sk, &smsg)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData,
                                          format!("mldsa87 zcap sign: {e}")))?;
@@ -384,8 +426,20 @@ pub fn zcap_token_bytes(kp: &Keypair, g: &ZcapGrant) -> Result<Vec<u8>> {
     }
     let mut out = Vec::with_capacity(MLDSA87_SIG_LEN + MLDSA87_VK_LEN + g.tenant_id.len());
     out.extend_from_slice(sig_slice);
-    out.extend_from_slice(&g.token_bytes_with_vk(&vk_bytes)?);
+    out.extend_from_slice(&g.token_bytes_with_vk(&vk_bytes, v2)?);
     Ok(out)
+}
+
+/// Issue a signed zcap.v2 token from the given keypair and grant (permissions
+/// included in the signed scope).  Base64 encoding is the caller's choice.
+pub fn zcap_token_bytes(kp: &Keypair, g: &ZcapGrant) -> Result<Vec<u8>> {
+    sign_token_bytes(kp, g, true)
+}
+
+/// Issue a legacy zcap.v1 token (shared with golden vectors — v1 verifiers
+/// accept it, but it carries no permissions and grants nothing).
+pub fn zcap_token_bytes_v1(kp: &Keypair, g: &ZcapGrant) -> Result<Vec<u8>> {
+    sign_token_bytes(kp, g, false)
 }
 
 /// Deterministic now-epoch helper for tooling (bctool zcap-token).

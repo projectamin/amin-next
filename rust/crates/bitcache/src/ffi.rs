@@ -389,7 +389,8 @@ mod tests {
     fn abi_zcap_and_bad_args() {
         let kp = Keypair::generate(&mut StdRng::from_seed([9; 32]), "t".into());
         let g = ZcapGrant { tiers: vec!["a".into()], zones: vec![], netpolicies: vec![],
-            max_redundancy: 1, vpc_quota: 1, memory_tier: 1, tenant_id: "x".into(), ts: 1 };
+            max_redundancy: 1, vpc_quota: 1, memory_tier: 1, tenant_id: "x".into(), ts: 1,
+            permissions: vec!["command:echo".into()] };
         let tok = zcap_token_bytes(&kp, &g).unwrap();
         let vk = kp.verifying_key_bytes();
         unsafe {

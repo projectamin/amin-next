@@ -39,7 +39,8 @@ impl Reject {
 
 // ── zcap.v1 ─────────────────────────────────────────────────────────────────
 
-/// A parsed zcap.v1 token (layout documented on [`crate::ZcapGrant`]).
+/// A parsed zcap token (v2 permissions or legacy v1; layout documented on
+/// [`crate::ZcapGrant`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZcapParsed {
     pub vk: Vec<u8>,
@@ -51,6 +52,10 @@ pub struct ZcapParsed {
     pub tiers: Vec<String>,
     pub zones: Vec<String>,
     pub netpolicies: Vec<String>,
+    /// true = v2 (signed over the `amin.zcap.v2` domain tag with permissions);
+    /// false = legacy v1, which always carries an empty permission list.
+    pub v2: bool,
+    pub permissions: Vec<String>,
 }
 
 const ZCAP_FIXED: usize = MLDSA87_SIG_LEN + MLDSA87_VK_LEN + 32 + 8 + 2 + 2 + 2 + 1 + 4 + 1 + 2;
@@ -110,13 +115,30 @@ pub fn zcap_parse(bytes: &[u8]) -> Result<(Vec<u8>, ZcapParsed), Reject> {
     for _ in 0..tc { tiers.push(c.str16().ok_or(Reject::Format)?); }
     for _ in 0..zc { zones.push(c.str16().ok_or(Reject::Format)?); }
     for _ in 0..nc { netpolicies.push(c.str16().ok_or(Reject::Format)?); }
-    Ok((sig, ZcapParsed { vk, ts, max_redundancy, vpc_quota, memory_tier, tenant_id, tiers, zones, netpolicies }))
+    // v2 appends a permission list; v1 has no trailing bytes.  Anything left
+    // over must parse as a complete list ending exactly at the token end —
+    // trailing garbage is a format error, never ignored.
+    let v2 = c.p < bytes.len();
+    let mut permissions = Vec::new();
+    if v2 {
+        let pc = c.u16().ok_or(Reject::Format)?;
+        for _ in 0..pc { permissions.push(c.str16().ok_or(Reject::Format)?); }
+        if c.p != bytes.len() {
+            return Err(Reject::Format);
+        }
+    }
+    Ok((sig, ZcapParsed {
+        vk, ts, max_redundancy, vpc_quota, memory_tier, tenant_id,
+        tiers, zones, netpolicies, v2, permissions,
+    }))
 }
 
-/// Verify a zcap.v1 token against the registered mesh trust anchors (raw
+/// Verify a zcap token against the registered mesh trust anchors (raw
 /// 2592-byte ML-DSA-87 VKs).  Order of checks (and so of error codes) is the
 /// one `Amin::Auth::ZCap` has always had: format → anchor → signature.  An
-/// empty anchor list rejects everything.
+/// empty anchor list rejects everything.  Legacy v1 tokens still verify (with
+/// an empty permission list — they grant nothing); v2 binds permissions into
+/// the signature.
 pub fn zcap_verify(token: &[u8], anchors: &[&[u8]]) -> Result<ZcapParsed, Reject> {
     let (sig, p) = zcap_parse(token)?;
     if !anchors.iter().any(|a| *a == p.vk.as_slice()) {
@@ -131,8 +153,9 @@ pub fn zcap_verify(token: &[u8], anchors: &[&[u8]]) -> Result<ZcapParsed, Reject
         memory_tier: p.memory_tier,
         tenant_id: p.tenant_id.clone(),
         ts: p.ts,
+        permissions: p.permissions.clone(),
     };
-    let smsg = grant.smsg(&p.vk);
+    let smsg = if p.v2 { grant.smsg(&p.vk) } else { grant.smsg_v1(&p.vk) };
     if mldsa87_verify(&p.vk, &smsg, &sig) {
         Ok(p)
     } else {
@@ -173,7 +196,7 @@ pub fn instrument_verify(maker: &str, payee: &str, amount: &str, kind: &str, seq
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{zcap_token_bytes, Keypair, ZcapGrant};
+    use crate::{zcap_token_bytes, zcap_token_bytes_v1, Keypair, ZcapGrant};
     use rand::{rngs::StdRng, SeedableRng};
 
     fn kp(seed: u8) -> Keypair {
@@ -184,6 +207,7 @@ mod tests {
             tiers: vec!["metal-32c".into()], zones: vec!["us-east-1".into()],
             netpolicies: vec!["vpc-a".into()], max_redundancy: 3, vpc_quota: 4,
             memory_tier: 1, tenant_id: "t-tenant".into(), ts: 1_735_689_600,
+            permissions: vec!["navigate:cart".into(), "command:echo".into(), "swap".into()],
         }
     }
 
@@ -192,7 +216,9 @@ mod tests {
         let k = kp(1);
         let tok = zcap_token_bytes(&k, &grant()).unwrap();
         let vk = k.verifying_key_bytes();
-        assert!(zcap_verify(&tok, &[vk.as_slice()]).is_ok());
+        let p = zcap_verify(&tok, &[vk.as_slice()]).unwrap();
+        assert!(p.v2);
+        assert_eq!(p.permissions, grant().permissions);
         // no anchors → reject (the old Perl code substituted an all-zero anchor)
         assert_eq!(zcap_verify(&tok, &[]), Err(Reject::UnknownKid));
         // foreign anchor
@@ -207,14 +233,52 @@ mod tests {
         let tenant_off = ZCAP_FIXED; // first tenant byte
         t2[tenant_off] ^= 1;
         assert_eq!(zcap_verify(&t2, &[vk.as_slice()]), Err(Reject::BadSig));
+        // tampered permission (last permission list byte is signed in v2)
+        let mut t4 = tok.clone();
+        let last = t4.len() - 1;
+        t4[last] ^= 0x20;
+        assert_eq!(zcap_verify(&t4, &[vk.as_slice()]), Err(Reject::BadSig));
         // invalid UTF-8 in a signed text field must be a format error, never
         // a lossy match for the original
         let mut t3 = tok.clone();
         t3[ZCAP_FIXED] = 0xFF;
         assert_eq!(zcap_verify(&t3, &[vk.as_slice()]), Err(Reject::Format));
+        // trailing garbage is a format error, never silently ignored
+        let mut t5 = tok.clone();
+        t5.push(0x7f);
+        assert_eq!(zcap_verify(&t5, &[vk.as_slice()]), Err(Reject::Format));
+        let mut t6 = tok.clone();
+        t6.extend_from_slice(&[1, 0, 0]);
+        assert_eq!(zcap_verify(&t6, &[vk.as_slice()]), Err(Reject::Format));
         // truncated
         assert_eq!(zcap_verify(&tok[..100], &[vk.as_slice()]), Err(Reject::Format));
         assert_eq!(zcap_verify(&[], &[vk.as_slice()]), Err(Reject::Format));
+    }
+
+    #[test]
+    fn zcap_v1_still_verifies_but_carries_no_permissions() {
+        let k = kp(4);
+        let vk = k.verifying_key_bytes();
+        let g = grant();
+        let tok = zcap_token_bytes_v1(&k, &g).unwrap();
+        let p = zcap_verify(&tok, &[vk.as_slice()]).unwrap();
+        assert!(!p.v2);
+        assert!(p.permissions.is_empty(), "v1 cannot grant permissions");
+        // the same grant signed as v2 names a different domain tag, so a v2
+        // token stripped of its permission list cannot verify as v1 (and a v1
+        // token cannot verify as v2)
+        let v2 = zcap_token_bytes(&k, &g).unwrap();
+        let perm_tail = 2 + g.permissions.iter().map(|s| 2 + s.len()).sum::<usize>();
+        assert_eq!(zcap_verify(&v2[..v2.len() - perm_tail], &[vk.as_slice()]), Err(Reject::BadSig));
+        let mut v1_as_v2 = tok.clone();
+        v1_as_v2.extend_from_slice(&[0, 0]);
+        assert_eq!(zcap_verify(&v1_as_v2, &[vk.as_slice()]), Err(Reject::BadSig));
+        // v2 with an empty permission list is a valid read-only v2 token
+        let mut ro = g;
+        ro.permissions = vec![];
+        let ro_tok = zcap_token_bytes(&k, &ro).unwrap();
+        let rp = zcap_verify(&ro_tok, &[vk.as_slice()]).unwrap();
+        assert!(rp.v2 && rp.permissions.is_empty());
     }
 
     #[test]

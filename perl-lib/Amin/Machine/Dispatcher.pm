@@ -34,8 +34,8 @@ sub new ($class, %o) {
         $self->{late_filters_enable} // { map => 1, ui => 1, ai => 1 },
         $spec->{allowed}, $spec->{filters}, undef, $self->{ui_os} // 'tty',
         $spec->{ui_dialects}, $self->{proxy},
-        $self->{map_out} // 'xml', $spec->{map_dialects}, $self->{ui_grant},
-        $self->{egress_grant});
+        $self->{map_out} // 'xml', $spec->{map_dialects}, $self->{grant},
+        $self->{zcap_token});
     return $self;
 }
 
@@ -127,7 +127,7 @@ package Amin::Machine::Dispatcher::_LazyGate;
 use v5.38; use warnings; use utf8;
 use experimental 'signatures';
 
-use Class::Tiny qw(Handler Log Mode candidates target render proxy grant), {
+use Class::Tiny qw(Handler Log Mode candidates target render proxy grant scope), {
     active => sub { [] },      # [{ node, d, class, doc }] — currently spliced instances
     depth  => sub { 0 },       # shadow element depth for pop bookkeeping
 };
@@ -259,6 +259,7 @@ sub start_element ($self, $el) {
             my %cfg = Amin::Machine::Dispatcher::_filter_cfg($c->{meta});
             my $grant = $self->grant;
             $cfg{grant} = $grant if defined $grant && $c->{class}->can('grant');
+            $cfg{scope} = $self->scope if $self->scope && $c->{class}->can('scope');
             my $new = $c->{class}->new(
                 Handler => $rest, Log => $self->Log, Mode => $self->Mode,
                 Name    => $cn,   Element => $c->{meta}{element},
@@ -384,14 +385,14 @@ sub run ($pkg_or_self, %o) {
         $self->{chain} = _build_chain($self->Handler, $self->Log, $mode, $late_en,
             $spec->{allowed}, $spec->{filters}, undef, $ui_os, $spec->{ui_dialects},
             $self->{proxy} // $o{proxy}, $o{map_out} // $self->{map_out} // 'xml',
-            $spec->{map_dialects}, $self->{ui_grant} // $o{ui_grant},
-            $self->{egress_grant} // $o{egress_grant});
+            $spec->{map_dialects}, $self->{grant} // $o{grant},
+            $self->{zcap_token} // $o{zcap_token});
     } else {
         $self = bless({ Mode => $mode, Handler => $Handler, Log => $Log, machine_spec => $spec }, $pkg_or_self);
         $self->{chain} = _build_chain($self->Handler, $self->Log, $mode, $late_en,
             $spec->{allowed}, $spec->{filters}, undef, $ui_os, $spec->{ui_dialects},
-            $o{proxy}, $o{map_out} // 'xml', $spec->{map_dialects}, $o{ui_grant},
-            $o{egress_grant});
+            $o{proxy}, $o{map_out} // 'xml', $spec->{map_dialects}, $o{grant},
+            $o{zcap_token});
     }
     (my $gen_file = "$gen_class.pm") =~ s{::}{/}g;
     eval { require $gen_file };
@@ -413,8 +414,12 @@ sub _filter_cfg ($meta) {
     return map { $_ => $meta->{$_} } grep { !$structural{$_} } keys %$meta;
 }
 
-sub _build_chain ($h, $l, $mode, $late_enable = {}, $allowed = undef, $spec_filters = undef, $realized = undef, $ui_os = 'tty', $ui_dialects = undef, $proxy = undef, $map_out = 'xml', $map_dialects = undef, $ui_grant = undef, $egress_grant = undef) {
+sub _build_chain ($h, $l, $mode, $late_enable = {}, $allowed = undef, $spec_filters = undef, $realized = undef, $ui_os = 'tty', $ui_dialects = undef, $proxy = undef, $map_out = 'xml', $map_dialects = undef, $grant = undef, $zcap_token = undef) {
     my $head = $h;
+    # One request-scope hash shared by the token verifier and every authority
+    # gate in the chain: a verified token publishes its permissions here
+    # (`seq` bumps), which the gates treat as authoritative.
+    my $scope = { seq => 0 };
     # Filters are never auto-loaded; they are always machine-spec declared.
     # When _build_chain is called directly without a spec (e.g. from tests),
     # fall back to the bundled default machine_spec.xml so the chain still
@@ -515,7 +520,8 @@ sub _build_chain ($h, $l, $mode, $late_enable = {}, $allowed = undef, $spec_filt
                 candidates => $cands,
                 render     => $render,
                 proxy      => $proxy,
-                grant      => $ui_grant,
+                grant      => $grant,
+                scope      => $scope,
             );
         }
         my $filters = $by_p{$pos} // [];
@@ -536,13 +542,19 @@ sub _build_chain ($h, $l, $mode, $late_enable = {}, $allowed = undef, $spec_filt
                 my $ok = eval { require $file; 1 };   # locally scoped: no stale $@ into the loop
                 next unless $ok;
             }
-            # A request's grants are request data, not spec data: when the
-            # caller supplies one it overrides the spec's `grant` attribute,
-            # and only authority filters (which declare grant_kind) receive it.
+            # A request's grant is request data, not spec data: every
+            # authority filter receives the same single `grant` (each domain
+            # picks out its own vocabulary).  When a request presents a zcap
+            # token, ZCap verifies it and publishes the token's signed v2
+            # permissions to `$scope`; the authorities prefer that over the
+            # host grant, so the verified scope is authoritative.
             my %cfg = _filter_cfg($f->{meta});
             if ($f->{class}->can('grant') && $f->{class}->can('grant_kind')) {
-                my $g = $f->{class}->grant_kind eq 'egress' ? $egress_grant : $ui_grant;
-                $cfg{grant} = $g if defined $g;
+                $cfg{grant} = $grant if defined $grant;
+            }
+            $cfg{scope} = $scope if $f->{class}->can('scope');
+            if ($zcap_token && $f->{class}->can('request_token')) {
+                $cfg{request_token} = $zcap_token;
             }
             $head = $f->{class}->new(
                 Handler => $head, Log => $l, Mode => $mode,

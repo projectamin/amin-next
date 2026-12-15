@@ -460,7 +460,7 @@ sub run_xml ($xml, $grant) {
         machine_spec => { allowed => {}, filters => [fleet()] },
         Handler      => $w,
         Log          => CapLog->new,
-        egress_grant => $grant,
+        grant        => $grant,
         source_xml   => $xml,
     );
 }
@@ -553,7 +553,7 @@ sub profile_xml ($inner) { qq{<?xml version="1.0"?><amin:profile xmlns:amin="$AM
             machine_spec => { allowed => {}, filters => \@f },
             Handler      => Amin::Handler::Writer->new(indent => 0),
             Log          => CapLog->new,
-            egress_grant => $grant,
+            grant        => $grant,
             source_xml   => $xml,
         );
     };

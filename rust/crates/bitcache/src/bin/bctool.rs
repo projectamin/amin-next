@@ -37,15 +37,19 @@ enum Cmd {
              #[arg(long)] name: String, #[arg(long)] ts: u64,
              #[arg(long)] vk: String,
              #[arg(long)] sig: String },
-    /// Issue a signed zcap.v1 boot-authority token (Amin::Auth::ZCap
-    /// wire format).  Signs with the ML-DSA-87 key from `--sk` (32-byte
-    /// Seed as written by `genkey`) and prints the standard-base64 token.
+    /// Issue a signed zcap.v2 boot-authority token (Amin::Auth::ZCap wire
+    /// format), signing the scope plus repeated `--permission` grants.
+    /// With `--v1`, emit the legacy v1 wire form instead (no permissions).
+    /// Signs with the ML-DSA-87 key from `--sk` (32-byte Seed as written by
+    /// `genkey`) and prints the standard-base64 token.
     ZcapToken { #[arg(long)] sk: String,
                 #[arg(long)] tenant: String,
                 #[arg(long)] ts: Option<u64>,
-                #[arg(long = "tier")]    tiers:   Vec<String>,
-                #[arg(long = "zone")]    zones:   Vec<String>,
-                #[arg(long = "netpol")]  netpols: Vec<String>,
+                #[arg(long = "tier")]       tiers:       Vec<String>,
+                #[arg(long = "zone")]       zones:       Vec<String>,
+                #[arg(long = "netpol")]     netpols:     Vec<String>,
+                #[arg(long = "permission")] permissions: Vec<String>,
+                #[arg(long = "v1")]         v1:          bool,
                 #[arg(long)] max_redundancy: u8,
                 #[arg(long)] vpc_quota: u32,
                 #[arg(long)] memory_tier: u8 },
@@ -402,8 +406,8 @@ fn main() {
             }
         }
 
-        Cmd::ZcapToken { sk, tenant, ts, tiers, zones, netpols,
-                         max_redundancy, vpc_quota, memory_tier } => {
+        Cmd::ZcapToken { sk, tenant, ts, tiers, zones, netpols, permissions,
+                         v1, max_redundancy, vpc_quota, memory_tier } => {
             let sk_bytes = std::fs::read(&sk)
                 .unwrap_or_else(|e| die(30, format!("open sk {sk}: {e}")));
             let kp = Keypair::from_sk_bytes(&sk_bytes)
@@ -417,13 +421,18 @@ fn main() {
                 memory_tier,
                 tenant_id: tenant,
                 ts: ts.unwrap_or_else(bitcache::epoch_now),
+                permissions,
             };
-            let token = bitcache::zcap_token_bytes(&kp, &grant)
-                .unwrap_or_else(|e| die(34, format!("zcap-token: {e}")));
+            let token = if v1 {
+                bitcache::signer::zcap_token_bytes_v1(&kp, &grant)
+            } else {
+                bitcache::zcap_token_bytes(&kp, &grant)
+            }.unwrap_or_else(|e| die(34, format!("zcap-token: {e}")));
+            let hash_hex = if v1 { grant.scope_hash_hex_v1() } else { grant.scope_hash_hex() };
             println!("token\t{}", base64_encode(&token));
             println!("vk\t{}",    base64_encode(&kp.verifying_key_bytes()));
             println!("ts\t{}",    grant.ts);
-            println!("sighex\t{}", grant.scope_hash_hex());
+            println!("sighex\t{}", hash_hex);
         }
 
         Cmd::InstrumentSign { sk, maker, seq, payee, amount, kind } => {

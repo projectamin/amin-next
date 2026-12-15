@@ -25,6 +25,8 @@ sub new ($class, %opts) {
         machine_spec_xml    => $opts{machine_spec_xml},
         machine_spec_path   => $opts{machine_spec_path},
         machine_spec_uri    => $opts{machine_spec_uri},
+        grant               => $opts{grant},
+        zcap_token          => $opts{zcap_token},
     }, $class;
     return $self;
 }
@@ -48,6 +50,8 @@ sub parse ($self, $doc) {
         (defined $self->{machine_spec_xml}  ? (machine_spec_xml  => $self->{machine_spec_xml})  : ()),
         (defined $self->{machine_spec_path} ? (machine_spec_path => $self->{machine_spec_path}) : ()),
         (defined $self->{machine_spec_uri}  ? (bc_uri           => $self->{machine_spec_uri})  : ()),
+        (defined $self->{grant}             ? (grant            => $self->{grant})             : ()),
+        (defined $self->{zcap_token}        ? (zcap_token       => $self->{zcap_token})        : ()),
     );
     if (!ref($doc) && substr($doc, 0, 64) =~ /\A\s*</) {
         # XML → characters, so the SAX driver sees the document's declared

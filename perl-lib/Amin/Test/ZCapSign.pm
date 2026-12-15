@@ -1,7 +1,8 @@
 package Amin::Test::ZCapSign;
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Sign real zcap.v1 tokens for trust-layer tests.
+# Sign real zcap tokens for trust-layer tests (v2 with `permissions`, or
+# legacy v1 via `v1 => 1`).
 #
 # The Perl layer (Amin::Auth::ZCap) is verify-only by design; issuance lives
 # in the Rust toolchain (crates/bitcache `bctool zcap-token`, which signs the
@@ -11,7 +12,8 @@ package Amin::Test::ZCapSign;
 #      (32-byte Seed SK file, 0600), raw VK bytes → registered as a ZCap
 #      mesh trust anchor (register_trust_anchor);
 #   2. issue signed tokens via `bctool zcap-token` using the caller's %
-#      scope overrides (tiers, zones, netpols, quotas, tenant, ts);
+#      overrides (tiers, zones, netpols, permissions, quotas, tenant, ts,
+#      and `v1 => 1` for the legacy no-permissions wire form);
 #   3. support `vk_override` — splice a foreign VK over the embedded anchor
 #      slot after signing (used to exercise unknown_kid, which fails before
 #      any signature verification);
@@ -103,9 +105,11 @@ sub zcap_signed_token (%o) {
         '--vpc-quota',           $o{vpc_quota}      // 4,
         '--memory-tier',         $o{memory_tier}    // 1,
         (defined $o{ts} ? ('--ts', $o{ts}) : ()),
-        (map { ('--tier',   $_) } @{ $o{tiers}      // [] }),
+        (map { ('--tier',   $_) } @{ $o{tiers}       // [] }),
         (map { ('--zone',   $_) } @{ $o{zones}       // [] }),
         (map { ('--netpol', $_) } @{ $o{netpols}     // [] }),
+        (map { ('--permission', $_) } @{ $o{permissions} // [] }),
+        ($o{v1} ? ('--v1') : ()),
     );
     my %kv = %{ _kv(_run_tool(\@cmd)) };
     my $token = $kv{token} or die "zcap test signer: no token line";

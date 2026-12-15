@@ -319,7 +319,7 @@ XML
         Handler             => $rec,
         Log                 => $log,
         ui_os               => 'html',
-        ui_grant            => 'swap:activity-lane',
+        grant               => 'swap:activity-lane',
         source_xml          => $xml,
     );
 

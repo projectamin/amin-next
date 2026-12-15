@@ -30,7 +30,7 @@ my $AMIN_NS    = 'http://projectamin.org/ns/2026/';
 my $XLSX_MIME  = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 sub zcap_xml {
-    my $token = Amin::Test::ZCapSign::make_zcap_token(ts => 1735689600);
+    my $token = Amin::Test::ZCapSign::make_zcap_token(ts => 1735689600, permissions => ['*']);
     return qq{<amin:zcap amin:token="$token"/>};
 }
 

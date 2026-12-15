@@ -31,6 +31,7 @@ sub build_zcap_token (%o) {
     # A `vk` override means the embedded anchor slot must NOT match the
     # registered anchors (unknown_kid test): splice it post-signing.
     $s{vk_override} = delete $s{vk} if defined $s{vk};
+    $o{permissions} //= ['*'];
     return Amin::Test::ZCapSign::zcap_signed_token(%s);
 }
 

@@ -16,7 +16,8 @@ package Amin::Filter::UI::Authority;
 #
 # Always present at `late`, element-agnostic, ahead of every ui: render filter
 # in the chain, so a denied element is never projected by any dialect — and
-# neither is anything after it.
+# neither is anything after it.  It shares the single request `grant` with the
+# egress gate; a verified ZCap token's permissions are authoritative.
 
 use v5.38; use warnings; use utf8; use experimental 'signatures';
 use parent 'Amin::Filter::Authority';
@@ -50,5 +51,7 @@ sub grant_modes {
                  form => 'exact', fetch    => 'scheme' };
     return $m;
 }
+
+Amin::Filter::Authority->register_capabilities(keys %{ __PACKAGE__->grant_modes });
 
 1;

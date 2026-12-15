@@ -14,7 +14,7 @@ use bitcache::checkpoint::{self, Checkpoint};
 use bitcache::nodecert::NodeCert;
 use bitcache::tlog::{self, Tree};
 use awp3::sign::CompositeSigningKey;
-use bitcache::{base64_decode, base64_encode, mldsa87_sign, zcap_token_bytes, Keypair, ZcapGrant};
+use bitcache::{base64_decode, base64_encode, mldsa87_sign, zcap_token_bytes, zcap_token_bytes_v1, Keypair, ZcapGrant};
 use rand::{rngs::StdRng, SeedableRng};
 
 const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../t/data/trust-golden-v1.tsv");
@@ -49,12 +49,14 @@ fn generate() -> String {
     rows.push(m("short-vk", -3, &avk[..100], &sig, msg));
 
     // ── zcap ───────────────────────────────────────────────────────────────
+    // Legacy v1 rows keep their historical bytes (no permissions, v1 tag).
     let grant = ZcapGrant {
         tiers: vec!["metal-32c".into(), "shared".into()], zones: vec!["us-east-1".into()],
         netpolicies: vec!["vpc-a".into(), "vpc-b".into()], max_redundancy: 3, vpc_quota: 4,
         memory_tier: 1, tenant_id: "t-tenant-0123456789abc".into(), ts: 1_735_689_600,
+        permissions: vec![],
     };
-    let tok = zcap_token_bytes(&auth, &grant).unwrap();
+    let tok = zcap_token_bytes_v1(&auth, &grant).unwrap();
     let z = |name: &str, exp: i32, t: &[u8], anchors: &[&[u8]]| {
         let a: Vec<String> = anchors.iter().map(|x| b64(x)).collect();
         format!("zcap\t{name}\t{exp}\t{}\t{}", b64(t), a.join(","))
@@ -77,6 +79,43 @@ fn generate() -> String {
     structural.extend_from_slice(&tok[4627 + 2592..]);
     rows.push(z("structural-placeholder", -2, &structural, &[&avk]));
     rows.push(z("structural-placeholder-zero-anchor", -3, &structural, &[&[0u8; 2592]]));
+
+    // v2: permissions live in the signed scope (domain tag amin.zcap.v2).
+    let grant_v2 = ZcapGrant {
+        tiers: vec!["metal-32c".into(), "shared".into()], zones: vec!["us-east-1".into()],
+        netpolicies: vec!["vpc-a".into(), "vpc-b".into()], max_redundancy: 3, vpc_quota: 4,
+        memory_tier: 1, tenant_id: "t-tenant-0123456789abc".into(), ts: 1_735_689_600,
+        permissions: vec!["navigate:cart".into(), "command:echo".into(), "swap".into(), "*".into()],
+    };
+    let tok_v2 = zcap_token_bytes(&auth, &grant_v2).unwrap();
+    rows.push(z("v2-valid", 0, &tok_v2, &[&avk]));
+    rows.push(z("v2-no-anchors", -2, &tok_v2, &[]));
+    rows.push(z("v2-foreign-anchor", -2, &tok_v2, &[&ovk]));
+    rows.push(z("v2-flipped-sig", -3, &flip(&tok_v2, 301), &[&avk]));
+    rows.push(z("v2-tampered-tenant", -3, &flip(&tok_v2, tenant_off), &[&avk]));
+    let last_perm = tok_v2.len() - 1;
+    rows.push(z("v2-tampered-permission", -3, &flip(&tok_v2, last_perm), &[&avk]));
+    let mut bad_perm = tok_v2.clone();
+    bad_perm[last_perm] = 0xFF;
+    rows.push(z("v2-invalid-utf8-permission", -1, &bad_perm, &[&avk]));
+    let mut trailing_v2 = tok_v2.clone();
+    trailing_v2.push(0);
+    rows.push(z("v2-trailing-garbage", -1, &trailing_v2, &[&avk]));
+    rows.push(z("v2-truncated", -1, &tok_v2[..tok_v2.len() - 23], &[&avk]));
+    // a v2 token with an empty permission list verifies, but grants nothing
+    let grant_ro = ZcapGrant {
+        tiers: grant_v2.tiers.clone(), zones: grant_v2.zones.clone(),
+        netpolicies: grant_v2.netpolicies.clone(), max_redundancy: 3, vpc_quota: 4,
+        memory_tier: 1, tenant_id: grant_v2.tenant_id.clone(), ts: grant_v2.ts,
+        permissions: vec![],
+    };
+    let tok_ro = zcap_token_bytes(&auth, &grant_ro).unwrap();
+    rows.push(z("v2-empty-permissions-valid", 0, &tok_ro, &[&avk]));
+    // v1/v2 domain separation: stripping v2 permissions changes the signed tag
+    let v1_no_perm = zcap_token_bytes_v1(&auth, &grant).unwrap();
+    let mut v1_plus_empty_v2 = v1_no_perm.clone();
+    v1_plus_empty_v2.extend_from_slice(&[0, 0]);
+    rows.push(z("v1-wire-with-v2-empty-list", -3, &v1_plus_empty_v2, &[&avk]));
 
     // ── instrument ─────────────────────────────────────────────────────────
     let imsg = bitcache::trust::instrument_message("buyer-co", "seller-co", "1500.00", "draft", 41);

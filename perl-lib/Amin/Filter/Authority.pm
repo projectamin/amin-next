@@ -17,23 +17,21 @@ package Amin::Filter::Authority;
 #              signal, sandbox, net, proxy dials, ai, ucc, sec, storage, and
 #              the vol/mount/migrate/secret/autoscale/rc data plane).  §5.5
 #
-# The capability grammar is the same in both domains:
+# Both domains consume ONE request `grant` (a string or list of capability
+# tokens).  Subclasses register their capability names via
+# register_capabilities(); a term belonging to the other domain is ignored
+# silently in this domain (still fail-closed), while a globally unknown token
+# is logged as an error and ignored — a typo can only narrow what is allowed,
+# never widen it.  In the canonical chain the host's grant is a fallback: when
+# ZCap verifies a request/document token it publishes that token's signed v2
+# permissions to the shared request scope, and from then on those permissions
+# — including an empty list, or a legacy v1 token with none — are
+# authoritative, so untrusted host grant text cannot widen the verified scope.
 #
-#   *                       everything in the domain
-#   swap                    any qualifier of that capability
-#   swap:activity-lane      only that qualifier (capability mode 'exact')
-#   navigate:https          only https (capability mode 'scheme')
-#   proxy:api.example       only that host (capability mode 'host', any case)
-#   ai:chat                 only that local name (capability mode 'local')
-#   sandbox                 has no qualifier (capability mode 'none')
-#
-# Unknown capability names are a logged error and are ignored — a typo can
-# only narrow what is allowed, never widen it.
-#
-# Activation is explicit: with no `grant` at all the filter is inert (a host
-# that trusts everything it streams is unchanged).  Once a grant is supplied —
-# even an empty one — the gate is on, and an empty grant seals the document:
-# every effectful element is refused.
+# Activation is explicit: with no verified token and no `grant` the filter is
+# inert (a host that trusts everything it streams is unchanged).  Once a grant
+# or verified token is present, the gate is on; an empty grant seals the
+# document: every effectful element is refused.
 #
 # A refusal ends the response, it does not skip an element.  The subtree is
 # dropped and <amin:result><amin:status rc="…" exit_kind="out_of_grant"
@@ -47,7 +45,7 @@ package Amin::Filter::Authority;
 #
 # Subclass contract:
 #   domain()       short label in log lines ("ui", "egress")
-#   grant_kind()   which request grant this gate consumes ("ui", "egress")
+#   grant_kind()   which grant vocabulary this gate owns ("ui", "egress")
 #   rc()           numeric rc emitted on a refusal
 #   effects()      { "{ns}local" => [capability, qualifier-attribute] };
 #                  the attribute may be a list of names, tried in order
@@ -60,9 +58,20 @@ package Amin::Filter::Authority;
 
 use v5.38; use warnings; use utf8; use experimental 'signatures';
 use parent 'XML::SAX::Base';
-use Class::Tiny qw(Handler Log Mode Name Element grant);
+use Class::Tiny qw(Handler Log Mode Name Element grant scope);
 
 use Amin qw(NS);
+
+# Every capability known to any loaded authority domain.  A grant is written
+# once for the whole request and handed to both gates; a capability owned by
+# the other domain is ignored silently, while a name no domain knows is still
+# a logged error (a typo narrows, never widens).
+my %KNOWN_CAPS;
+sub register_capabilities ($class, @caps) {
+    $KNOWN_CAPS{$_} = 1 for @caps;
+    return;
+}
+sub known_capability ($class, $cap) { $KNOWN_CAPS{$cap} // 0 }
 
 sub exit_kind { 'out_of_grant' }
 
@@ -123,10 +132,21 @@ sub end_element ($self, $e) {
 # The grant parsed into terms, or undef when no grant was declared (inert).
 # XML::SAX::Base supplies this class's constructor (it does not call BUILD),
 # so the parse is done here on first use rather than at construction.
+#
+# A verified ZCap token's permissions are authoritative: when one has been
+# verified for this request (`scope->{seq} > 0`), its permission list replaces
+# the host-provided grant — even when empty, which activates the gate and
+# seals the stream read-only.  Without a verified token the host's single
+# `grant` applies (tokenless streams are inert unless one is supplied).
 sub _terms ($self) {
-    return $self->{_terms} if exists $self->{_terms};
+    my $scope = $self->scope;
+    my $seq = ref($scope) eq 'HASH' ? ($scope->{seq} // 0) : 0;
+    if (exists $self->{_terms} && ($self->{_terms_seq} // 0) == $seq) {
+        return $self->{_terms};
+    }
+    $self->{_terms_seq} = $seq;
     $self->{_modes} //= $self->grant_modes;
-    my $grant = $self->grant;
+    my $grant = $seq > 0 ? ($scope->{permissions} // []) : $self->grant;
     return $self->{_terms} = undef unless defined $grant;
     my $domain = $self->domain;
     my @tokens = ref $grant eq 'ARRAY' ? $grant->@* : split /[\s,]+/, $grant;
@@ -136,6 +156,9 @@ sub _terms ($self) {
         if ($tok eq '*') { $terms{'*'} = 1; next }
         my ($cap, $qual) = split /:/, $tok, 2;
         unless (defined $cap && $self->{_modes}{$cap}) {
+            # capability owned by another authority domain (ui vs egress):
+            # the shared grant carries both vocabularies
+            next if defined $cap && __PACKAGE__->known_capability($cap);
             $self->Log && $self->Log->error(
                 "[$domain/authority] unknown capability '$tok' ignored (fail-closed)");
             next;

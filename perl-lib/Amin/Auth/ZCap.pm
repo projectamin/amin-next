@@ -6,7 +6,7 @@ use parent 'XML::SAX::Base';
 
 use Amin qw(NS);
 use Class::Tiny qw(Handler Log Mode Name Element
-    zcap_attr zcap_cmdline trust_anchor_vks enforce), {
+    zcap_attr zcap_cmdline trust_anchor_vks enforce scope request_token), {
     enforce    => 1,
 };
 
@@ -117,6 +117,29 @@ sub _parse_token_fields ($self, $bytes) {
         if ($pos + $l > length($bytes)) { return { error => 'format', detail => 'netpol str trunc' }; }
         push @netpols, substr($bytes, $pos, $l); $pos += $l;
     }
+    # v2 appends a signed permission list; v1 has no trailing bytes.  Any
+    # trailing bytes must form a complete list ending exactly at the end.
+    my $v2 = $pos < length($bytes) ? 1 : 0;
+    my @permissions;
+    if ($v2) {
+        if ($pos + 2 > length($bytes)) {
+            return { error => 'format', detail => 'permission count trunc' };
+        }
+        my $perm_cnt = unpack('v', substr($bytes, $pos, 2)); $pos += 2;
+        for (1..$perm_cnt) {
+            if ($pos + 2 > length($bytes)) {
+                return { error => 'format', detail => 'permission len trunc' };
+            }
+            my $l = unpack('v', substr($bytes, $pos, 2)); $pos += 2;
+            if ($pos + $l > length($bytes)) {
+                return { error => 'format', detail => 'permission str trunc' };
+            }
+            push @permissions, substr($bytes, $pos, $l); $pos += $l;
+        }
+        if ($pos != length($bytes)) {
+            return { error => 'format', detail => 'trailing bytes after permission list' };
+        }
+    }
     return {
         error      => undef,
         sig        => $sig,
@@ -130,6 +153,8 @@ sub _parse_token_fields ($self, $bytes) {
         tiers      => \@tiers,
         zones      => \@zones,
         netpolicies => \@netpols,
+        v2         => $v2,
+        permissions => \@permissions,
     };
 }
 
@@ -273,6 +298,7 @@ sub _inject_tenant_synthetic ($self) {
 sub _process_doc_zcap_token_from_attr ($self, $attrs) {
     my $token = $attrs->{token} // '';
     $token = $self->zcap_attr if !length $token && defined $self->zcap_attr;
+    $token = $self->request_token if !length $token && defined $self->request_token;
     $token = $self->zcap_cmdline if !length $token && defined $self->zcap_cmdline;
     if (!length $token) {
         if ($self->enforce) {
@@ -300,6 +326,16 @@ sub _process_doc_zcap_token_from_attr ($self, $attrs) {
     return 1;
 }
 
+# A transport-presented token (AXA HTTP header) must bind the request scope
+# before any element is seen: HTML/foreign-namespace documents have no
+# <amin:zcap> element and would otherwise leave the gates inert.
+sub start_document ($self, $doc = {}) {
+    if (defined $self->request_token && length $self->request_token) {
+        $self->_process_doc_zcap_token_from_attr({});
+    }
+    return $self->SUPER::start_document($doc);
+}
+
 sub start_element ($self, $el) {
     $self->{_stack}      //= [];
     $self->{_suppress}   //= {};
@@ -318,6 +354,21 @@ sub start_element ($self, $el) {
     my $parent_suppressed = 0;
     if (@$stack && ref($stack->[-1]) eq 'HASH' && exists $stack->[-1]{suppressed}) {
         $parent_suppressed = $stack->[-1]{suppressed} || 0;
+    }
+
+    # Document-level rejection (bad/missing transport token) suppresses every
+    # element, regardless of namespace, after emitting the status once.
+    if (defined $self->{_doc_zcap_error_rc}) {
+        unless ($self->{_doc_error_status_emitted}) {
+            $self->_emit_status($self->{_doc_zcap_error_rc},
+                                $self->{_doc_zcap_error_kind},
+                                $self->{_doc_zcap_error_msg});
+            $self->{_doc_error_status_emitted} = 1;
+        }
+        my $eid = ++$self->{_element_seq};
+        push @$stack, { elt_id => $eid, ln => $ln, suppressed => 1 };
+        $self->{_suppress}{$eid} = 1;
+        return;
     }
 
     unless (length($ln) > 0) { return $self->SUPER::start_element($el); }
@@ -460,7 +511,20 @@ sub characters ($self, $data) {
 {
     my $CURRENT_SCOPE;
 
+    # Publish the verified token's permissions to the shared request scope so
+    # the authority gates can bind to them.  `seq` bumps on every successful
+    # verification; an absent seq means no token has been verified.
+    sub _publish_scope ($self, $parsed) {
+        my $scope = $self->scope;
+        return unless ref($scope) eq 'HASH';
+        $scope->{permissions} = [ ($parsed->{permissions} // [])->@* ];
+        $scope->{version}     = $parsed->{v2} ? 2 : 1;
+        $scope->{seq}         = ($scope->{seq} // 0) + 1;
+        return;
+    }
+
     sub _setup_scope_sets ($self, $parsed) {
+        $self->_publish_scope($parsed);
         if (ref $CURRENT_SCOPE eq 'HASH' && $CURRENT_SCOPE->{_test_pinned}) {
             $self->{_tier_set} = { map { lc($_) => 1 } ($CURRENT_SCOPE->{tiers} // [])->@* };
             $self->{_zone_set} = { map { lc($_) => 1 } ($CURRENT_SCOPE->{zones} // [])->@* };
@@ -481,6 +545,7 @@ sub characters ($self, $data) {
             zones          => $parsed->{zones}          // [],
             memory_tier    => $parsed->{memory_tier}    // 0,
             vpc_quota      => $parsed->{vpc_quota}      // 0,
+            permissions    => $parsed->{permissions}    // [],
         };
     }
 

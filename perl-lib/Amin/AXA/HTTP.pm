@@ -81,7 +81,22 @@ sub boot ($class, %opts) {
         ui_os          => 'html',
     );
 
-    return { app => $app, spec => $spec, stream => $opts{stream} // 0 };
+    return { app => $app, spec => $spec, stream => $opts{stream} // 0,
+             grant => $opts{grant} };
+}
+
+# The request's ZCap credential: `x-amin-zcap` or `Authorization: Bearer …`.
+# Absent means an unauthenticated request; the token itself is verified and
+# interpreted by the chain's Auth::ZCap filter, never here (§5.6).
+sub _request_zcap_token ($class, $req) {
+    my $h = $req->{header} // {};
+    my $tok = $h->{'x-amin-zcap'};
+    if (!defined $tok || !length $tok) {
+        my $auth = $h->{'authorization'} // '';
+        $tok = $1 if $auth =~ m{\A\s*Bearer\s+(\S+)\s*\z}i;
+    }
+    $tok =~ s/\A\s+|\s+\z//g if defined $tok;
+    return (defined $tok && length $tok) ? $tok : undef;
 }
 
 # ── one request ─────────────────────────────────────────────────────────────
@@ -115,6 +130,14 @@ sub handle ($class, $ctx, $req, %o) {
     my $cookie_headers = ($minted && defined $sid)
         ? ['Set-Cookie' => Amin::AXA::Session->set_cookie($sid)]
         : [];
+    # Transport request data handed to the chain: the presented ZCap token is
+    # verified by Auth::ZCap and binds the gates' scope; a boot/request grant
+    # covers tokenless deployments.
+    my %amin_opts;
+    my $zcap_token = $class->_request_zcap_token($req);
+    $amin_opts{zcap_token} = $zcap_token if defined $zcap_token;
+    my $grant = $o{grant} // $ctx->{grant};
+    $amin_opts{grant} = $grant if defined $grant;
     my $res;
 
     if ($method eq 'GET' || $method eq 'HEAD') {
@@ -129,8 +152,8 @@ sub handle ($class, $ctx, $req, %o) {
                 # Only GET streams: a HEAD response must carry headers but no body,
                 # and the streaming latch cannot know to suppress it.
                 $res = ($stream && $method eq 'GET')
-                    ? $class->render_stream($spec, $r->{fragment}, $vals, $cookie_headers, $type)
-                    : $class->render($spec, $r->{fragment}, $vals, $type);
+                    ? $class->render_stream($spec, $r->{fragment}, $vals, $cookie_headers, $type, %amin_opts)
+                    : $class->render($spec, $r->{fragment}, $vals, $type, %amin_opts);
             }
         }
         elsif ($app->routes_at($path) || $app->actions_at($path)) {
@@ -176,8 +199,8 @@ sub handle ($class, $ctx, $req, %o) {
                 my $vals = { %values, %$aparam, sid => $sid, csrf => $rec->{csrf} };
                 my $type = $action->{type} // 'text/html';
                 $res = $stream
-                    ? $class->render_stream($spec, $action->{fragment}, $vals, $cookie_headers, $type)
-                    : $class->render($spec, $action->{fragment}, $vals, $type);
+                    ? $class->render_stream($spec, $action->{fragment}, $vals, $cookie_headers, $type, %amin_opts)
+                    : $class->render($spec, $action->{fragment}, $vals, $type, %amin_opts);
             }
         }
     }
@@ -317,7 +340,7 @@ sub serve_file ($class, $route, $params, $req) {
     ], $body ];
 }
 
-sub render ($class, $spec, $fragment, $values, $type = 'text/html') {
+sub render ($class, $spec, $fragment, $values, $type = 'text/html', %o) {
     # the bundle declares the fragment, the codec only substitutes values (§4.2)
     $fragment = Amin::AXA::FormCodec->inflate($fragment, $values // {});
     my $doc = '<amin:profile xmlns:amin="' . AMIN_NS . '">'
@@ -333,6 +356,8 @@ sub render ($class, $spec, $fragment, $values, $type = 'text/html') {
                 machine_spec        => $spec,
                 late_filters_enable => { map => 1, ui => 1 },
                 ui_os               => 'html',
+                (defined $o{grant}      ? (grant      => $o{grant})      : ()),
+                (defined $o{zcap_token} ? (zcap_token => $o{zcap_token}) : ()),
             )->parse($doc);
             1;
         };
@@ -355,7 +380,7 @@ sub render ($class, $spec, $fragment, $values, $type = 'text/html') {
 # line is already on the wire, so a mid-stream failure can only close — the
 # client sees a truncated page rather than a wrong status.  That is inherent to
 # streaming, not a shortcut.
-sub render_stream ($class, $spec, $fragment, $values, $extra_headers = [], $type = 'text/html') {
+sub render_stream ($class, $spec, $fragment, $values, $extra_headers = [], $type = 'text/html', %o) {
     $fragment = Amin::AXA::FormCodec->inflate($fragment, $values // {});
     my $doc = '<amin:profile xmlns:amin="' . AMIN_NS . '">'
             . $fragment . "\n</amin:profile>";
@@ -385,6 +410,8 @@ sub render_stream ($class, $spec, $fragment, $values, $extra_headers = [], $type
                 machine_spec        => $spec,
                 late_filters_enable => { map => 1, ui => 1 },
                 ui_os               => 'html',
+                (defined $o{grant}      ? (grant      => $o{grant})      : ()),
+                (defined $o{zcap_token} ? (zcap_token => $o{zcap_token}) : ()),
             )->parse($doc);
             1;
         };

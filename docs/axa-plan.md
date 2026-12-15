@@ -599,12 +599,13 @@ Rules:
   the `spawn`/`exec` checks already emit, and the existing subtree
   suppression applies, so a denied element cannot half-execute.
 - Grants live in the signed token scope, exactly as tiers and zones do.
-  Adding `action:` entries changes the scope-hash input and the domain tag
-  from `amin.zcap.v1` to `amin.zcap.v2`; a v1 token still verifies but
-  grants **no** app elements. Fail toward read-only, never toward
-  everything. This touches
-  [`Amin::Test::ZCapSign`](../perl-lib/Amin/Test/ZCapSign.pm) and the
-  task-13 spec.
+  A v2 token carries a flat `permissions` list appended to the wire form and
+  included in the scope-hash input; the domain tag moves from `amin.zcap.v1`
+  to `amin.zcap.v2`. Detection is by trailing bytes: v1 still verifies but
+  grants **no** permissions (read-only seal), never everything. Fail toward
+  read-only, never toward everything. This touches
+  [`Amin::Test::ZCapSign`](../perl-lib/Amin/Test/ZCapSign.pm), `bctool`, and
+  the golden vectors.
 - Anonymous is a distinct principal with an explicit grant set
   (`action:public.*`), never "unchecked".
 - `ui:` carries no `permissions` requirement of its own — it renders an
@@ -650,17 +651,18 @@ qualifier is the identity the consuming filter reads: `signal` accepts
 `spawn` is named by `id`, else `spawn_id` (what the registry files it under),
 and `name` only when neither is present; hosts compare case-insensitively.
 An empty qualifier (`command:`) is a logged, fail-closed typo rather than a
-bare capability. The grant is request data — `egress_grant` to
-`Dispatcher->new`/`run`, never spec data — so the same filter runs anywhere
-and a host that does not declare one is unchanged. With no grant the gate is
-inert; with an explicitly empty one every effect is refused. The first
-out-of-grant element drops its subtree, emits `amin:status rc="-5121"
-exit_kind="out_of_grant"` in its place, and **seals the stream** — nothing
-later is projected or performed, and the open elements still close (§5.7's
-seal, applied to work rather than to presentation). Serving this honestly
-means binding the grant to the verified token scope: that is §5.4's
-`permissions` work (token v2). Until then a host that wants server-to-server
-enforcement passes the grant explicitly.
+bare capability. The grant is request data — the single `grant` to
+`Dispatcher->new`/`run` — never spec data — so the same filter runs anywhere
+and a host that does not declare one is unchanged. When a request carries a
+zcap token, ZCap verifies it and publishes the signed v2 `permissions` to the
+shared request scope; the gate binds to those, so untrusted `grant` text
+cannot widen the verified token. With no grant and no verified token the gate
+is inert; with an explicitly empty one (or a v1 token, which carries none)
+every effect is refused. The first out-of-grant element drops its subtree,
+emits `amin:status rc="-5121" exit_kind="out_of_grant"` in its place, and
+**seals the stream** — nothing later is projected or performed, and the open
+elements still close (§5.7's seal, applied to work rather than to
+presentation).
 
 This is the flip side of §5.4: a `permissions` requirement guards *entry*, `Egress` guards
 *synthesis*. Both are needed once filters may rewrite a profile, and
@@ -719,9 +721,11 @@ command layer's fail-fast halt: one violation ends useful output, because
 partial trust is what a gate exists to prevent. Grant terms are capability
 tokens scoped to what they act on (`swap:activity-lane`,
 `navigate:https`, `form:send`, `fetch:https`), `*` allows everything, and
-an unknown term only narrows. The grant is request data (`ui_grant` to
-`Dispatcher->new`/`run`), never spec data; with none declared the gate is
-inert, and an explicitly empty grant seals the document.
+an unknown term only narrows. Both domains share the one `grant`
+(`Dispatcher->new`/`run`, and `Amin->new` / the AXA HTTP front), never spec
+data; a verified zcap v2 token's signed `permissions` are authoritative over
+it. With none declared and no token the gate is inert, and an explicitly
+empty grant (or a v1 token) seals the document.
 
 ### 5.8 Outbound trust is per element, not per document
 
@@ -805,7 +809,8 @@ Files:
 - `perl-lib/Amin/Filter/Authority.pm` — the per-element grant gate (parse,
   decide, seal) shared by the `ui:` and `egress` authorities.
 - `perl-lib/Amin/Auth/Egress.pm` — the outer-`middle` gate for effectful
-  elements (§5.5), driven by the request's `egress_grant`.
+  elements (§5.5), driven by the single request `grant` (or verified token
+  permissions).
 - `perl-lib/Amin/AXA/FormCodec.pm` — form encoding → the app's own
   declared fragment. No policy, no domain knowledge (§4.2).
 - `perl-lib/Amin/Handler/BSAX.pm`, `Filter/UI/{Tree,SwiftUI,Compose}.pm`,
