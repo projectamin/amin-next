@@ -12,9 +12,10 @@ package Amin::Auth::Egress;
 # (idempotent), synthesized ones for the first time.
 #
 # The effect kinds are the closed-world statement of what the machine acts
-# on: command/exec/spawn/signal/sandbox (process), net/lb/netpolicy
-# (network), ai (spend), ucc (money), sec (crypto), storage (bitcache).
-# Anything not listed is data and passes untouched.
+# on: command/exec/spawn/signal/sandbox (process), net/lb/netpolicy and the
+# proxy request/backend (network), ai (spend), ucc (money), sec (crypto),
+# storage (bitcache), and the data-plane vocabulary vol/mount/migrate/
+# secret/autoscale/rc.  Anything not listed is data and passes untouched.
 #
 # Grant grammar (identical to the ui: gate, see Amin::Filter::Authority):
 #
@@ -22,7 +23,10 @@ package Amin::Auth::Egress;
 #   command              any <amin:command>
 #   command:bash         only that command name
 #   exec:hello           only that named exec
+#   spawn:job-7          only that job (id, else name — what Signal targets)
+#   signal:job-7         only that target (target, id, spawn_id or pid)
 #   net:vpc-a            only that vpc
+#   proxy:api.example    only requests routed to that host
 #   ai:chat              only that ai element kind
 #   sandbox              sandbox has no qualifier (bare or * only)
 #
@@ -41,11 +45,12 @@ use parent 'Amin::Filter::Authority';
 
 use Amin qw(NS);
 
-my $AMIN = NS();
-my $AI   = 'http://projectamin.org/ns/ai/1';
-my $UCC  = 'http://projectamin.org/ns/ucc/1';
-my $SEC  = 'http://projectamin.org/ns/sec/1';
-my $BC   = 'http://projectamin.org/ns/bc/';
+my $AMIN  = NS();
+my $AI    = 'http://projectamin.org/ns/ai/1';
+my $UCC   = 'http://projectamin.org/ns/ucc/1';
+my $SEC   = 'http://projectamin.org/ns/sec/1';
+my $BC    = 'http://projectamin.org/ns/bc/';
+my $PROXY = 'http://projectamin.org/ns/proxy/1';
 
 sub domain     { 'egress' }
 sub grant_kind { 'egress' }
@@ -55,12 +60,31 @@ sub effects {
     state $e = {
         "{$AMIN}command"    => ['command', 'name'],
         "{$AMIN}exec"       => ['exec',    'name'],
-        "{$AMIN}spawn"      => ['spawn',   'name'],
-        "{$AMIN}signal"     => ['signal',  'target'],
+        # Identity order mirrors what the consuming filter reads: Spawn
+        # registers the job under id (Signal addresses it by target/id), with
+        # name as the human label; Signal itself tries target, id, spawn_id,
+        # pid in that order.
+        "{$AMIN}spawn"      => ['spawn',   [qw(id name)]],
+        "{$AMIN}signal"     => ['signal',  [qw(target id spawn_id pid)]],
         "{$AMIN}sandbox"    => ['sandbox', undef],
         "{$AMIN}net"        => ['net',     'vpc'],
         "{$AMIN}lb"         => ['net',     'vpc'],
         "{$AMIN}netpolicy"  => ['net',     'vpc'],
+        # Proxy routing is outbound server-to-server I/O: the document (or an
+        # upstream filter) asks for a host, and Proxy::Route (begin, above
+        # this gate) emits the dial decision.  Both carry the requested host,
+        # so one `proxy:<host>` token covers the request and its backends.
+        "{$AMIN}request"    => ['proxy',   'host'],
+        "{$PROXY}backend"   => ['proxy',   'host'],
+        # ProfileValidator's data-plane vocabulary.  vol/mount/migrate/
+        # secret/autoscale/rc have no filter today; they are listed so the
+        # gate's closed world matches the declared one the day one lands.
+        "{$AMIN}vol"        => ['vol',       undef],
+        "{$AMIN}mount"      => ['mount',     undef],
+        "{$AMIN}migrate"    => ['migrate',   undef],
+        "{$AMIN}secret"     => ['secret',    undef],
+        "{$AMIN}autoscale"  => ['autoscale', undef],
+        "{$AMIN}rc"         => ['rc',        undef],
         "{$AI}request"      => ['ai',      undef],
         "{$AI}chat"         => ['ai',      undef],
         "{$AI}music"        => ['ai',      undef],
@@ -84,6 +108,9 @@ sub grant_modes {
     state $m = {
         command => 'exact', exec => 'exact', spawn => 'exact',
         signal  => 'exact', sandbox => 'none', net => 'exact',
+        proxy   => 'exact',
+        vol => 'none', mount => 'none', migrate => 'none',
+        secret => 'none', autoscale => 'none', rc => 'none',
         ai      => 'local', ucc  => 'local',  sec => 'local',
         storage => 'local',
     };

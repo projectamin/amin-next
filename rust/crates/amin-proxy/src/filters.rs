@@ -167,19 +167,22 @@ impl RouteFilter {
         };
         for id in &route.to {
             if let Some(b) = ctx.compiled.backends.get(id) {
-                self.backend(b, route);
+                self.backend(b, route, host);
             }
         }
     }
 
     /// One decision element per candidate backend: transport and destination,
     /// plus the route-level directives, so the adapter needs nothing else.
-    fn backend(&self, b: &Backend, route: &Route) {
+    /// The requested host travels with the decision — it is the identity the
+    /// egress gate authorizes, on the request and on its backends alike.
+    fn backend(&self, b: &Backend, route: &Route, host: &str) {
         let (ep_key, ep_val) = b.endpoint();
         let mut attrs = AttributeList::new();
         push_amin(&mut attrs, "id", &b.id);
         push_amin(&mut attrs, "transport", &b.transport);
         push_amin(&mut attrs, ep_key, ep_val);
+        push_amin(&mut attrs, "host", host);
         push_amin(&mut attrs, "policy", &route.policy);
         push_amin(
             &mut attrs,

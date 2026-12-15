@@ -172,9 +172,14 @@ Emitted by the routing filter, consumed by the adapter (never by a filter
 downstream — it is adapter-facing, like `amin:status` is):
 
 ```xml
-<proxy:backend amin:id="shop-a" amin:transport="awp3" amin:peer="shop-a.mesh"
-               amin:policy="p2c_ewma" amin:strip-prefix="false" amin:ws="on"/>
+<proxy:backend amin:host="shop.example" amin:id="shop-a" amin:transport="awp3"
+               amin:peer="shop-a.mesh" amin:policy="p2c_ewma"
+               amin:strip-prefix="false" amin:ws="on"/>
 ```
+
+`amin:host` is the requested host the route matched, carried with the decision
+so the egress gate can hold the dial to the same `proxy:<host>` token that
+authorized the request (axa-plan §5.5). It is not the configured route pattern.
 
 A route whose `to=` names several backends (`to="shop-a,shop-b"`) emits **one
 `<proxy:backend>` per candidate, in declared order** — the router picks the set,

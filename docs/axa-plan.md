@@ -639,29 +639,38 @@ closes the gap without a second policy.
 
 The effect vocabulary is closed-world and lives in the filter: `command`,
 `exec`, `spawn`, `signal`, `sandbox` (process); `net`/`lb`/`netpolicy`
-(network, qualified by vpc); `ai` (spend, qualified by element kind);
-`ucc` (money), `sec` (crypto), and `bc:object` (storage). The grant is
-request data — `egress_grant` to `Dispatcher->new`/`run`, never spec data —
-so the same filter runs anywhere and a host that does not declare one is
-unchanged. With no grant the gate is inert; with an explicitly empty one
-every effect is refused. The first out-of-grant element drops its subtree,
-emits `amin:status rc="-5121" exit_kind="out_of_grant"` in its place, and
-**seals the stream** — nothing later is projected or performed, and the
-open elements still close (§5.7's seal, applied to work rather than to
-presentation). Serving this honestly means binding the grant to the
-verified token scope: that is §5.4's `permissions` work (token v2). Until
-then a host that wants server-to-server enforcement passes the grant
-explicitly.
+(network, qualified by vpc); the proxy `request` and its `<proxy:backend>`
+dial decision (network, qualified by the requested host — routing is outbound
+server-to-server I/O too); `ai` (spend, qualified by element kind); `ucc`
+(money), `sec` (crypto), `bc:object` (storage); and the ProfileValidator
+data-plane vocabulary `vol`/`mount`/`migrate`/`secret`/`autoscale`/`rc`. The
+qualifier is the identity the consuming filter reads: `signal` accepts
+`target`, `id`, `spawn_id` or `pid` (first present wins, matching the
+filter), `spawn` is named by `id` and falls back to `name`, and an empty
+qualifier (`command:`) is a logged, fail-closed typo rather than a bare
+capability. The grant is request data — `egress_grant` to
+`Dispatcher->new`/`run`, never spec data — so the same filter runs anywhere
+and a host that does not declare one is unchanged. With no grant the gate is
+inert; with an explicitly empty one every effect is refused. The first
+out-of-grant element drops its subtree, emits `amin:status rc="-5121"
+exit_kind="out_of_grant"` in its place, and **seals the stream** — nothing
+later is projected or performed, and the open elements still close (§5.7's
+seal, applied to work rather than to presentation). Serving this honestly
+means binding the grant to the verified token scope: that is §5.4's
+`permissions` work (token v2). Until then a host that wants server-to-server
+enforcement passes the grant explicitly.
 
 This is the flip side of §5.4: a `permissions` requirement guards *entry*, `Egress` guards
 *synthesis*. Both are needed once filters may rewrite a profile, and
 neither is transport-specific.
 
-Tests (`t/84-egress-authority.t`): a `begin` filter that emits `amin:exec`
-from a tokenless document yields `-5121` and runs nothing; a document with
-data, UI and map content renders unchanged, so the gate takes no false
-positive on the presentation path; the seal stops the work after the first
-refusal; and the per-element decision costs a few hundred nanoseconds
+Tests (`t/84-egress-authority.t`, `t/85-full-spec-gates.t`): a `begin` filter
+that emits `amin:exec` from a tokenless document yields `-5121` and runs
+nothing; a document with data, UI and map content renders unchanged, so the
+gate takes no false positive on the presentation path; the seal stops the
+work after the first refusal; both gates compose inside the stock chain with
+a real ZCap token, and the first violation in either domain seals the
+response; and the per-element decision costs a few hundred nanoseconds
 (measured ~0.35 µs/element), not a buffering pass.
 
 ### 5.6 What transports *do* own

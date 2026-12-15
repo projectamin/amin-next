@@ -280,6 +280,108 @@ sub gate ($grant) { Amin::Auth::Egress->new(Log => CapLog->new, grant => $grant)
     is [statuses($r)], [], 'a list grant is honoured across domains';
 }
 
+# ── unit: identities mirror the filters that read them ───────────────────
+{
+    # Signal tries target, then id, spawn_id, pid (Signal.pm).  A grant on
+    # the job must match whichever one the document used.
+    is [statuses(drive(gate('signal:job-7'),
+        { s => el($AMIN, 'signal', id => 'job-7') }, { e => el($AMIN, 'signal') }))],
+        [], 'signal:job-7 allows a document that addresses by id';
+    is [statuses(drive(gate('signal:job-7'),
+        { s => el($AMIN, 'signal', target => 'job-7') }, { e => el($AMIN, 'signal') }))],
+        [], '... and one that addresses by target';
+    my $r = drive(gate('signal:job-7'),
+        { s => el($AMIN, 'signal', target => 'prod-db', id => 'job-7') },
+        { e => el($AMIN, 'signal') },
+    );
+    is scalar(statuses($r)), 1,
+        'target wins over id (the filter kills target) — a grant on the id does not pass it';
+
+    # Spawn registers the job under id; name is the label Signal never uses.
+    is [statuses(drive(gate('spawn:job-7'),
+        { s => el($AMIN, 'spawn', id => 'job-7', name => 'worker') },
+        { e => el($AMIN, 'spawn') }))],
+        [], 'spawn:job-7 allows an id+name spawn';
+    is scalar(statuses(drive(gate('spawn:worker'),
+        { s => el($AMIN, 'spawn', id => 'job-7', name => 'worker') },
+        { e => el($AMIN, 'spawn') }))),
+        1, '... but the label alone does not (id is the identity)';
+    is [statuses(drive(gate('spawn:worker'),
+        { s => el($AMIN, 'spawn', name => 'worker') }, { e => el($AMIN, 'spawn') }))],
+        [], '... a nameless id falls back to name, which then does match';
+}
+
+# ── unit: proxy routing is outbound I/O — request and dial decision ──────
+{
+    my $PROXY = 'http://projectamin.org/ns/proxy/1';
+    my $f = gate('proxy:api.example');
+    my $r = drive($f,
+        { s => el($AMIN, 'request', host => 'api.example', path => '/v1') },
+        { e => el($AMIN, 'request') },
+        { s => el($PROXY, 'backend', id => 'a', host => 'api.example', transport => 'http') },
+        { e => el($PROXY, 'backend') },
+    );
+    is [statuses($r)], [], 'the request and its backend pass under one host token';
+    ok has_start($r, 'backend'), '... the dial decision reaches the adapter';
+
+    my $r2 = drive(gate('proxy:api.example'),
+        { s => el($AMIN, 'request', host => 'other.example') },
+        { e => el($AMIN, 'request') },
+    );
+    my @st = statuses($r2);
+    is scalar @st, 1, 'a request for an ungranted host is refused';
+    is $st[0]{capability}, 'proxy', '... as a proxy capability';
+    is $st[0]{target}, 'other.example', '... naming the host it wanted';
+
+    my $r3 = drive(gate('proxy:api.example'),
+        { s => el($PROXY, 'backend', id => 'a', host => 'evil.example') },
+        { e => el($PROXY, 'backend') },
+    );
+    is scalar(statuses($r3)), 1,
+        'a synthesized dial decision outside the host is refused too';
+    ok !has_start($r3, 'backend'), '... and never reaches the adapter';
+
+    is [statuses(drive(gate('proxy'),
+        { s => el($PROXY, 'backend', id => 'a', host => 'anything') },
+        { e => el($PROXY, 'backend') }))],
+        [], 'a bare proxy grant covers every host';
+}
+
+# ── unit: the declared data-plane vocabulary is closed-world too ─────────
+{
+    my $r = drive(gate('command'),
+        { s => el($AMIN, 'vol') }, { e => el($AMIN, 'vol') },
+        { s => el($AMIN, 'secret') }, { e => el($AMIN, 'secret') },
+    );
+    my @st = statuses($r);
+    is scalar @st, 1, 'an ungranted vol is refused at the first effect';
+    is $st[0]{capability}, 'vol', '... as its own capability';
+    ok !has_start($r, 'secret'), '... and the seal stops the next one';
+    is [statuses(drive(gate('vol secret'),
+        { s => el($AMIN, 'vol') }, { e => el($AMIN, 'vol') },
+        { s => el($AMIN, 'secret') }, { e => el($AMIN, 'secret') }))],
+        [], 'bare tokens for each vocabulary kind allow them';
+}
+
+# ── unit: 'cap:' is a typo, not a bare capability ────────────────────────
+{
+    my $log = CapLog->new;
+    my $f = Amin::Auth::Egress->new(Log => $log, grant => 'command: command:echo');
+    my $r = drive($f,
+        { s => el($AMIN, 'command', name => 'echo') }, { e => el($AMIN, 'command') },
+    );
+    like join("\n", @{ $log->{errors} }),
+        qr/capability 'command:' has an empty qualifier — ignored \(fail-closed\)/,
+        'an empty qualifier is logged and dropped';
+    is [statuses($r)], [], '... the valid echo token still applies';
+
+    my $r2 = drive(Amin::Auth::Egress->new(Log => CapLog->new, grant => 'command:'),
+        { s => el($AMIN, 'command', name => 'echo') }, { e => el($AMIN, 'command') },
+    );
+    is scalar(statuses($r2)), 1,
+        "'command:' alone does not widen to bare command — it narrows to nothing";
+}
+
 # ── the machine's own filter set: Egress is the outer edge of middle ─────
 {
     my $spec = Amin::Machine::MachineSpec->new->spec;

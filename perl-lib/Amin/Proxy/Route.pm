@@ -50,18 +50,21 @@ sub _route ($self, $el) {
     return $self->_deny($host, $path, $cfg ? 'no_route' : 'no_proxy_config')
         unless $route;
 
-    $self->_backend($_, $route) for $route->{to}->@*;
+    $self->_backend($_, $route, $host) for $route->{to}->@*;
     return 1;
 }
 
 # One decision element per candidate backend: the transport and destination,
-# plus the route-level directives so the adapter needs nothing else.
-sub _backend ($self, $b, $route) {
+# plus the route-level directives so the adapter needs nothing else.  The
+# requested host travels with the decision: it is the identity the egress
+# gate authorizes (`proxy:<host>`), on the request and on its backends alike.
+sub _backend ($self, $b, $route, $host) {
     my $h = $self->Handler or return;
     my $attrs = {
         id        => $b->{id},
         transport => $b->{transport},
         (defined $b->{peer} ? (peer => $b->{peer}) : (addr => $b->{addr})),
+        host           => $host,
         policy         => $route->{policy},
         'strip-prefix' => $route->{strip_prefix} ? 'true' : 'false',
         ws             => $route->{ws} ? 'on' : 'off',

@@ -79,9 +79,9 @@ sub start_element ($self, $e) {
     my $ns = $e->{NamespaceURI} // '';
     if (length $ln && (my $eff = $self->{_eff}{"{$ns}$ln"})) {
         my ($cap, $attr) = $eff->@*;
-        my $qual = $self->_qualifier($cap, $e->{Attributes}, $attr, $ln);
-        unless ($self->_allowed($cap, $qual)) {
-            $self->_deny($e, $ln, $cap, $qual);
+        my @qual = $self->_qualifier($cap, $e->{Attributes}, $attr, $ln);
+        unless ($self->_allowed($cap, \@qual)) {
+            $self->_deny($e, $ln, $cap, @qual ? $qual[0] : '');
             $self->{_skip} = 1;
             $self->_seal(_display($e, $ln));
             return;
@@ -131,7 +131,14 @@ sub _terms ($self) {
                 "[$domain/authority] unknown capability '$tok' ignored (fail-closed)");
             next;
         }
-        if (defined $qual && length $qual) {
+        if (defined $qual) {
+            unless (length $qual) {
+                # 'cap:' widens to a bare 'cap' if accepted as an empty
+                # qualifier — a typo must narrow, never widen.
+                $self->Log && $self->Log->error(
+                    "[$domain/authority] capability '$tok' has an empty qualifier — ignored (fail-closed)");
+                next;
+            }
             $terms{"$cap:" . $self->_norm($cap, $qual)} = 1;
         }
         else { $terms{$cap} = 1 }
@@ -139,11 +146,20 @@ sub _terms ($self) {
     return $self->{_terms} = \%terms;
 }
 
-sub _allowed ($self, $cap, $qual) {
+# An element is allowed when the grant names its capability outright or any
+# of the identities the element offers.  Several identities exist where the
+# consuming filter itself accepts several attribute names (signal's target /
+# id / spawn_id / pid, spawn's name / id); a grant token matching either is
+# inside the grant.
+sub _allowed ($self, $cap, $quals) {
     my $t = $self->_terms // return 1;   # no grant declared: filter inert
     return 1 if $t->{'*'};
     return 1 if $t->{$cap};
-    return (length $qual && $t->{"$cap:" . $self->_norm($cap, $qual)}) ? 1 : 0;
+    for my $q ($quals->@*) {
+        next unless length $q;
+        return 1 if $t->{"$cap:$q"};
+    }
+    return 0;
 }
 
 # Qualifier identity: names and ids compare exactly; schemes compare
@@ -154,23 +170,29 @@ sub _norm ($self, $cap, $qual) {
     return $mode eq 'scheme' ? lc $qual : $qual;
 }
 
+# The identities the element offers for its capability, in the filter's own
+# preference order.  `$attr` is a single attribute name or a list of them
+# (first present, non-empty value wins, exactly as the consuming filters
+# read them); 'local' mode names the element itself; 'none' offers nothing.
 sub _qualifier ($self, $cap, $attrs, $attr, $ln) {
     my $mode = $self->{_modes}{$cap} // 'exact';
-    return ''  if $mode eq 'none';
-    return $ln if $mode eq 'local';
-    return '' unless defined $attr && length $attr;
-    my ($val);
-    for my $k (keys %{ $attrs // {} }) {
-        my $a = $attrs->{$k} // next;
-        next unless ($a->{LocalName} // '') eq $attr;
-        $val = $a->{Value} // '';
-        last;
+    return () if $mode eq 'none';
+    return ($ln) if $mode eq 'local';
+    my @names = ref $attr eq 'ARRAY' ? $attr->@*
+              : (defined $attr && length $attr) ? ($attr) : ();
+    my @out;
+    NAME: for my $name (@names) {
+        for my $k (keys %{ $attrs // {} }) {
+            my $a = $attrs->{$k} // next;
+            next unless ($a->{LocalName} // '') eq $name;
+            my $v = $a->{Value};
+            next NAME unless defined $v && length $v;
+            if ($mode eq 'exact') { push @out, $self->_norm($cap, $v) }
+            elsif ($v =~ m{\A([A-Za-z][A-Za-z0-9+.\-]*):}) { push @out, lc $1 }
+            last NAME;
+        }
     }
-    return '' unless defined $val;
-    return $self->_norm($cap, $val) if $mode eq 'exact';
-    # scheme mode: the element names a target by URL, the grant by scheme.
-    return lc($1) if $val =~ m{\A([A-Za-z][A-Za-z0-9+.\-]*):};
-    return '';
+    return @out;
 }
 
 sub _display ($e, $ln) {

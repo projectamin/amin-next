@@ -659,11 +659,11 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(
             lines[0],
-            r#"<proxy:backend amin:id="shop-a" amin:peer="shop-a.mesh" amin:policy="p2c_ewma" amin:strip-prefix="false" amin:transport="awp3" amin:ws="off"/>"#
+            r#"<proxy:backend amin:host="shop.example" amin:id="shop-a" amin:peer="shop-a.mesh" amin:policy="p2c_ewma" amin:strip-prefix="false" amin:transport="awp3" amin:ws="off"/>"#
         );
         assert_eq!(
             lines[1],
-            r#"<proxy:backend amin:id="shop-b" amin:peer="shop-b.mesh" amin:policy="p2c_ewma" amin:strip-prefix="false" amin:transport="awp3" amin:ws="off"/>"#
+            r#"<proxy:backend amin:host="shop.example" amin:id="shop-b" amin:peer="shop-b.mesh" amin:policy="p2c_ewma" amin:strip-prefix="false" amin:transport="awp3" amin:ws="off"/>"#
         );
     }
 
@@ -673,7 +673,7 @@ mod tests {
         let lines = filters::decisions(&c, "nope.example", "/");
         assert_eq!(
             lines[0],
-            r#"<proxy:backend amin:addr="10.0.0.20:80" amin:id="legacy" amin:policy="p2c_ewma" amin:strip-prefix="true" amin:transport="http" amin:ws="off"/>"#
+            r#"<proxy:backend amin:addr="10.0.0.20:80" amin:host="nope.example" amin:id="legacy" amin:policy="p2c_ewma" amin:strip-prefix="true" amin:transport="http" amin:ws="off"/>"#
         );
     }
 

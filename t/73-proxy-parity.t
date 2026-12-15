@@ -142,8 +142,8 @@ subtest 'the canonical decision element is self-closed and sorted' => sub {
     my $path = write_file('proxy.xml', $SAMPLE);
     my @rust = rust_decisions($path, host => 'shop.example', path => '/api/');
     is $rust[0],
-        '<proxy:backend amin:id="shop-a" amin:peer="shop-a.mesh" amin:policy="p2c_ewma"'
-      . ' amin:strip-prefix="false" amin:transport="awp3" amin:ws="on"/>',
+        '<proxy:backend amin:host="shop.example" amin:id="shop-a" amin:peer="shop-a.mesh"'
+      . ' amin:policy="p2c_ewma" amin:strip-prefix="false" amin:transport="awp3" amin:ws="on"/>',
         'attributes sorted by name, self-closed, amin: namespaced';
 };
 
