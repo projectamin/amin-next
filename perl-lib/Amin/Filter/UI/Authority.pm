@@ -8,10 +8,11 @@ package Amin::Filter::UI::Authority;
 # what names the thing it acts on.
 #
 # Actionable kinds are the ones a browser (or a render host) turns into an
-# effect: swap (DOM injection), navigate (navigation), form controls
-# (submission), and image/asyncimage/audio (network fetches).  They must be
-# named by the grant.  Every other ui: kind is data and passes untouched, as
-# does the whole non-ui: stream.
+# effect: swap (DOM injection), navigate (navigation), form (submission), and
+# image/asyncimage/audio (network fetches).  They must be named by the grant.
+# Form controls (field/select/option/button) are data: the enclosing ui:form
+# owns the action, and no target reads an action off the control itself.
+# Every other ui: kind passes untouched, as does the whole non-ui: stream.
 #
 # Always present at `late`, element-agnostic, ahead of every ui: render filter
 # in the chain, so a denied element is never projected by any dialect — and
@@ -27,20 +28,18 @@ sub grant_kind { 'ui' }
 sub rc         { -5201 }
 
 # The actionable kinds, the capability each needs, and the attribute that
-# names what it acts on.  A kind not listed here is data; this map is the
-# closed-world statement of effect for the ui: domain.
+# names what it acts on — the one the render targets actually read: image's
+# src is its title, asyncimage's is url, audio's is src (title as fallback).
+# A kind not listed here is data; this map is the closed-world statement of
+# effect for the ui: domain.
 sub effects {
     state $e = {
         "{$UI_NS}swap"       => ['swap',     'for'],
         "{$UI_NS}navigate"   => ['navigate', 'to'],
         "{$UI_NS}form"       => ['form',     'action'],
-        "{$UI_NS}field"      => ['form',     'action'],
-        "{$UI_NS}select"     => ['form',     'action'],
-        "{$UI_NS}option"     => ['form',     'action'],
-        "{$UI_NS}button"     => ['form',     'action'],
-        "{$UI_NS}image"      => ['fetch',    'url'],
-        "{$UI_NS}asyncimage" => ['fetch',    'src'],
-        "{$UI_NS}audio"      => ['fetch',    'src'],
+        "{$UI_NS}image"      => ['fetch',    'title'],
+        "{$UI_NS}asyncimage" => ['fetch',    'url'],
+        "{$UI_NS}audio"      => ['fetch',    [qw(src title)]],
     };
     return $e;
 }

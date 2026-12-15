@@ -12,9 +12,10 @@ package Amin::Filter::Authority;
 # names → capability + qualifier) and one request grant:
 #
 #   ui       — actionable presentation the consumer will take (swap,
-#              navigate, form controls, media fetches).  §5.7
+#              navigate, form submission, media fetches).  §5.7
 #   egress   — effects the machine itself will take (command, exec, spawn,
-#              signal, sandbox, net, ai, ucc, sec, storage).  §5.5
+#              signal, sandbox, net, proxy dials, ai, ucc, sec, storage, and
+#              the vol/mount/migrate/secret/autoscale/rc data plane).  §5.5
 #
 # The capability grammar is the same in both domains:
 #
@@ -22,6 +23,7 @@ package Amin::Filter::Authority;
 #   swap                    any qualifier of that capability
 #   swap:activity-lane      only that qualifier (capability mode 'exact')
 #   navigate:https          only https (capability mode 'scheme')
+#   proxy:api.example       only that host (capability mode 'host', any case)
 #   ai:chat                 only that local name (capability mode 'local')
 #   sandbox                 has no qualifier (capability mode 'none')
 #
@@ -47,11 +49,14 @@ package Amin::Filter::Authority;
 #   domain()       short label in log lines ("ui", "egress")
 #   grant_kind()   which request grant this gate consumes ("ui", "egress")
 #   rc()           numeric rc emitted on a refusal
-#   effects()      { "{ns}local" => [capability, qualifier-attribute] }
-#   grant_modes()  { capability => exact | scheme | local | none }
+#   effects()      { "{ns}local" => [capability, qualifier-attribute] };
+#                  the attribute may be a list of names, tried in order
+#   grant_modes()  { capability => exact | scheme | host | local | none }
 #
 # The qualifier of an element is the named attribute's value (scheme: its URL
-# scheme), the element's local name for mode 'local', or nothing for 'none'.
+# scheme; host: lowercased), the element's local name for mode 'local', or
+# nothing for 'none'.  With several names, the first one carrying a non-empty
+# value is the identity — the same attribute the consuming filter reads.
 
 use v5.38; use warnings; use utf8; use experimental 'signatures';
 use parent 'XML::SAX::Base';
@@ -79,8 +84,12 @@ sub start_element ($self, $e) {
     my $ns = $e->{NamespaceURI} // '';
     if (length $ln && (my $eff = $self->{_eff}{"{$ns}$ln"})) {
         my ($cap, $attr) = $eff->@*;
-        my @qual = $self->_qualifier($cap, $e->{Attributes}, $attr, $ln);
-        unless ($self->_allowed($cap, \@qual)) {
+        my $terms   = $self->_terms;
+        my $qualify = $terms && !$terms->{'*'} && !$terms->{$cap};
+        my @qual    = $qualify
+            ? $self->_qualifier($cap, $e->{Attributes}, $attr, $ln)
+            : ();
+        unless ($self->_allowed($cap, \@qual, $terms)) {
             $self->_deny($e, $ln, $cap, @qual ? $qual[0] : '');
             $self->{_skip} = 1;
             $self->_seal(_display($e, $ln));
@@ -146,53 +155,74 @@ sub _terms ($self) {
     return $self->{_terms} = \%terms;
 }
 
-# An element is allowed when the grant names its capability outright or any
-# of the identities the element offers.  Several identities exist where the
-# consuming filter itself accepts several attribute names (signal's target /
-# id / spawn_id / pid, spawn's name / id); a grant token matching either is
-# inside the grant.
-sub _allowed ($self, $cap, $quals) {
-    my $t = $self->_terms // return 1;   # no grant declared: filter inert
-    return 1 if $t->{'*'};
-    return 1 if $t->{$cap};
+# An element is allowed when the grant names its capability outright or the
+# one identity the element presents.  Where the consuming filter accepts
+# several attribute names (signal's target / id / spawn_id / pid), the first
+# name carrying a value is the identity — the same one the filter will act
+# on — so a grant on a name the filter will not read does not admit it.
+sub _allowed ($self, $cap, $quals, $terms) {
+    return 1 unless $terms;              # no grant declared: filter inert
+    return 1 if $terms->{'*'};
+    return 1 if $terms->{$cap};
     for my $q ($quals->@*) {
         next unless length $q;
-        return 1 if $t->{"$cap:$q"};
+        return 1 if $terms->{"$cap:$q"};
     }
     return 0;
 }
 
-# Qualifier identity: names and ids compare exactly; schemes compare
-# case-insensitively, as URL schemes do.
+# Qualifier identity: names and ids compare exactly; schemes and hosts
+# compare case-insensitively (URL schemes and DNS names are).
 sub _norm ($self, $cap, $qual) {
     my $mode = $self->{_modes}{$cap} // 'exact';
     return '' if $mode eq 'none';
-    return $mode eq 'scheme' ? lc $qual : $qual;
+    return ($mode eq 'scheme' || $mode eq 'host') ? lc $qual : $qual;
 }
 
 # The identities the element offers for its capability, in the filter's own
-# preference order.  `$attr` is a single attribute name or a list of them
-# (first present, non-empty value wins, exactly as the consuming filters
-# read them); 'local' mode names the element itself; 'none' offers nothing.
+# preference order.  `$attr` is a single attribute name or a list of them:
+# the first name with a non-empty value is the identity, and a name with no
+# non-empty value falls through to the next — exactly how Signal/Spawn's
+# _find_attr resolves them.  Duplicate local names in other namespaces are
+# resolved the same way (first non-empty in the shared hash order), so an
+# empty shadow attribute cannot hide the value the filter will act on.
+# 'local' mode names the element itself; 'none' offers nothing.
 sub _qualifier ($self, $cap, $attrs, $attr, $ln) {
     my $mode = $self->{_modes}{$cap} // 'exact';
     return () if $mode eq 'none';
     return ($ln) if $mode eq 'local';
     my @names = ref $attr eq 'ARRAY' ? $attr->@*
               : (defined $attr && length $attr) ? ($attr) : ();
-    my @out;
-    NAME: for my $name (@names) {
-        for my $k (keys %{ $attrs // {} }) {
-            my $a = $attrs->{$k} // next;
-            next unless ($a->{LocalName} // '') eq $name;
+    return () unless @names;
+    # Single name is the common case: one scan, no bookkeeping.  With a
+    # list, names are tried in order and the first one carrying a value IS
+    # the identity — later names are fallbacks and must not admit it too.
+    if (@names == 1) {
+        my $name = $names[0];
+        for my $a (values %{ $attrs // {} }) {
+            next unless ref $a eq 'HASH' && ($a->{LocalName} // '') eq $name;
             my $v = $a->{Value};
-            next NAME unless defined $v && length $v;
-            if ($mode eq 'exact') { push @out, $self->_norm($cap, $v) }
-            elsif ($v =~ m{\A([A-Za-z][A-Za-z0-9+.\-]*):}) { push @out, lc $1 }
-            last NAME;
+            next unless defined $v && length $v;
+            return $self->_qvalue($mode, $v);
+        }
+        return ();
+    }
+    for my $name (@names) {
+        for my $a (values %{ $attrs // {} }) {
+            next unless ref $a eq 'HASH' && ($a->{LocalName} // '') eq $name;
+            my $v = $a->{Value};
+            next unless defined $v && length $v;
+            return $self->_qvalue($mode, $v);
         }
     }
-    return @out;
+    return ();
+}
+
+sub _qvalue ($self, $mode, $v) {
+    return ($v)    if $mode eq 'exact';
+    return (lc $v) if $mode eq 'host';
+    return (lc $1) if $v =~ m{\A([A-Za-z][A-Za-z0-9+.\-]*):};
+    return ();
 }
 
 sub _display ($e, $ln) {

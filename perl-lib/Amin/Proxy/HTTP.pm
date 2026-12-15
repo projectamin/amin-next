@@ -245,8 +245,17 @@ sub _read_head ($self, $conn) {
 
 # ── Dispatch: the chain, then the backend ───────────────────────────────────
 
-sub _dispatch ($self, $conn) {
-    my $r   = $conn->{data}{req};
+# The backend ids a request may actually dial: the decision elements'
+# `id`s intersected with the route the compiled profile matches for this
+# host and path.  Config is the closed world; a decision element is only a
+# candidate within it.
+sub _route_ids ($self, $r, @be) {
+    my $route = $self->{config}->match(host => $r->{host}, path => $r->{path});
+    my %to    = $route ? map { $_->{id} => 1 } $route->{to}->@* : ();
+    return grep { defined && length && $to{$_} } map { $_->{id} } @be;
+}
+
+sub _dispatch ($self, $conn) {    my $r   = $conn->{data}{req};
 
     # The per-IP rate limit is a decision, so it lives in the chain, not here:
     # Amin::Proxy::RateLimit is a begin filter that sheds an over-budget request
@@ -265,7 +274,17 @@ sub _dispatch ($self, $conn) {
     }
 
     my $first = $be[0];
-    my @ids   = grep { defined && length } map { $_->{id} } @be;
+    # The decision elements are stream data; the dial is config data.  Bind
+    # them: only backends the matched route actually lists for this request
+    # may be dialed, so a synthesized element cannot name an internal backend
+    # under a host whose grant admitted it (closed world, §5.5).
+    my @ids = $self->_route_ids($r, @be);
+    unless (@ids) {
+        $self->{log}->warn(
+            "proxy: backend decision outside the configured route for $r->{host}$r->{path}");
+        return $self->_fail($conn, 502, 'Bad Gateway',
+            "proxy: backend outside the route\n");
+    }
     my $rt    = $self->balancer->pick(@ids)
         or return $self->_fail($conn, 503, 'Service Unavailable', "proxy: no backend\n");
 

@@ -329,4 +329,31 @@ XML
     }
 }
 
+# ── 12. the adapter dials only backends the matched route lists ───────────
+{
+    my $cfg = Amin::Proxy::Config->load(ref => write_cfg('dial.xml', <<'XML'));
+<?xml version="1.0" encoding="UTF-8"?>
+<amin:proxy xmlns:amin="http://projectamin.org/ns/2026/">
+  <amin:backend amin:id="shop-a" amin:addr="127.0.0.1:80" amin:transport="http"/>
+  <amin:backend amin:id="internal-admin" amin:addr="127.0.0.1:81" amin:transport="http"/>
+  <amin:route amin:host="shop.example" amin:to="shop-a"/>
+</amin:proxy>
+XML
+    require Amin::Proxy::HTTP;
+    my $proxy = Amin::Proxy::HTTP->new(
+        config => $cfg, log => Amin::Log::Standard->new(stderr => 0));
+    my $req = { host => 'shop.example', path => '/' };
+
+    is [ $proxy->_route_ids($req, { id => 'shop-a' }) ], ['shop-a'],
+        'a backend on the matched route is dialable';
+    is [ $proxy->_route_ids($req, { id => 'shop-a' }, { id => 'internal-admin' }) ],
+        ['shop-a'],
+        'a synthesized id outside the route is dropped, even beside a valid one';
+    is [ $proxy->_route_ids($req, { id => 'internal-admin' }) ], [],
+        '... and a batch of only outside ids leaves nothing to dial';
+    is [ $proxy->_route_ids({ host => 'nowhere.example', path => '/' },
+        { id => 'shop-a' }) ], [],
+        'no matching route -> no dialable id (closed world)';
+}
+
 done_testing;

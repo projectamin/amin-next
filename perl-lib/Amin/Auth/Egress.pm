@@ -23,10 +23,12 @@ package Amin::Auth::Egress;
 #   command              any <amin:command>
 #   command:bash         only that command name
 #   exec:hello           only that named exec
-#   spawn:job-7          only that job (id, else name — what Signal targets)
+#   spawn:job-7          only that job (id, else spawn_id, else name — what
+#                        Spawn registers; name is never a stand-in while an
+#                        id/spawn_id is what the registry will use)
 #   signal:job-7         only that target (target, id, spawn_id or pid)
 #   net:vpc-a            only that vpc
-#   proxy:api.example    only requests routed to that host
+#   proxy:api.example    only requests routed to that host (any case)
 #   ai:chat              only that ai element kind
 #   sandbox              sandbox has no qualifier (bare or * only)
 #
@@ -61,10 +63,11 @@ sub effects {
         "{$AMIN}command"    => ['command', 'name'],
         "{$AMIN}exec"       => ['exec',    'name'],
         # Identity order mirrors what the consuming filter reads: Spawn
-        # registers the job under id (Signal addresses it by target/id), with
-        # name as the human label; Signal itself tries target, id, spawn_id,
-        # pid in that order.
-        "{$AMIN}spawn"      => ['spawn',   [qw(id name)]],
+        # registers the job under id // spawn_id and treats name as the human
+        # label, so name is offered only when neither is present — otherwise
+        # a granted name could admit an element the registry files under an
+        # ungranted id.  Signal tries target, id, spawn_id, pid in that order.
+        "{$AMIN}spawn"      => ['spawn',   [qw(id spawn_id name)]],
         "{$AMIN}signal"     => ['signal',  [qw(target id spawn_id pid)]],
         "{$AMIN}sandbox"    => ['sandbox', undef],
         "{$AMIN}net"        => ['net',     'vpc'],
@@ -85,6 +88,9 @@ sub effects {
         "{$AMIN}secret"     => ['secret',    undef],
         "{$AMIN}autoscale"  => ['autoscale', undef],
         "{$AMIN}rc"         => ['rc',        undef],
+        # The <amin:bitcache> command stores/fetches content-addressed
+        # objects — the same effect as a bc:object element.
+        "{$AMIN}bitcache"   => ['storage',   undef],
         "{$AI}request"      => ['ai',      undef],
         "{$AI}chat"         => ['ai',      undef],
         "{$AI}music"        => ['ai',      undef],
@@ -108,7 +114,7 @@ sub grant_modes {
     state $m = {
         command => 'exact', exec => 'exact', spawn => 'exact',
         signal  => 'exact', sandbox => 'none', net => 'exact',
-        proxy   => 'exact',
+        proxy   => 'host',
         vol => 'none', mount => 'none', migrate => 'none',
         secret => 'none', autoscale => 'none', rc => 'none',
         ai      => 'local', ucc  => 'local',  sec => 'local',

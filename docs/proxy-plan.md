@@ -168,8 +168,9 @@ into the same chain:
 
 ### 4.3 Decision — `<proxy:backend>`
 
-Emitted by the routing filter, consumed by the adapter (never by a filter
-downstream — it is adapter-facing, like `amin:status` is):
+Emitted by the routing filter, gated by `Amin::Auth::Egress` on its way to
+the adapter when the embedder declares an egress grant, and consumed by the
+adapter (never rendered — it is adapter-facing, like `amin:status` is):
 
 ```xml
 <proxy:backend amin:host="shop.example" amin:id="shop-a" amin:transport="awp3"
@@ -180,6 +181,9 @@ downstream — it is adapter-facing, like `amin:status` is):
 `amin:host` is the requested host the route matched, carried with the decision
 so the egress gate can hold the dial to the same `proxy:<host>` token that
 authorized the request (axa-plan §5.5). It is not the configured route pattern.
+The adapter binds the decision back to config: it dials only backend ids the
+compiled route for this request lists, so a synthesized element cannot name an
+internal backend under a host whose grant admitted it.
 
 A route whose `to=` names several backends (`to="shop-a,shop-b"`) emits **one
 `<proxy:backend>` per candidate, in declared order** — the router picks the set,

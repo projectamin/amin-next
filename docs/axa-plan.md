@@ -642,13 +642,15 @@ The effect vocabulary is closed-world and lives in the filter: `command`,
 (network, qualified by vpc); the proxy `request` and its `<proxy:backend>`
 dial decision (network, qualified by the requested host — routing is outbound
 server-to-server I/O too); `ai` (spend, qualified by element kind); `ucc`
-(money), `sec` (crypto), `bc:object` (storage); and the ProfileValidator
-data-plane vocabulary `vol`/`mount`/`migrate`/`secret`/`autoscale`/`rc`. The
+(money), `sec` (crypto), `bc:object`/`amin:bitcache` (storage); and the
+ProfileValidator data-plane vocabulary `vol`/`mount`/`migrate`/`secret`/
+`autoscale`/`rc`. The
 qualifier is the identity the consuming filter reads: `signal` accepts
-`target`, `id`, `spawn_id` or `pid` (first present wins, matching the
-filter), `spawn` is named by `id` and falls back to `name`, and an empty
-qualifier (`command:`) is a logged, fail-closed typo rather than a bare
-capability. The grant is request data — `egress_grant` to
+`target`, `id`, `spawn_id` or `pid` (first non-empty in the filter's order),
+`spawn` is named by `id`, else `spawn_id` (what the registry files it under),
+and `name` only when neither is present; hosts compare case-insensitively.
+An empty qualifier (`command:`) is a logged, fail-closed typo rather than a
+bare capability. The grant is request data — `egress_grant` to
 `Dispatcher->new`/`run`, never spec data — so the same filter runs anywhere
 and a host that does not declare one is unchanged. With no grant the gate is
 inert; with an explicitly empty one every effect is refused. The first
@@ -670,8 +672,9 @@ nothing; a document with data, UI and map content renders unchanged, so the
 gate takes no false positive on the presentation path; the seal stops the
 work after the first refusal; both gates compose inside the stock chain with
 a real ZCap token, and the first violation in either domain seals the
-response; and the per-element decision costs a few hundred nanoseconds
-(measured ~0.35 µs/element), not a buffering pass.
+response; and the per-element decision is a gate pass, not a buffering pass:
+`t/84` measures it and asserts it stays under 5 µs/element, with the inert
+path skipping qualifier extraction entirely.
 
 ### 5.6 What transports *do* own
 

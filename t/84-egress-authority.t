@@ -198,6 +198,8 @@ sub gate ($grant) { Amin::Auth::Egress->new(Log => CapLog->new, grant => $grant)
         { s => el($BC, 'object') }, { e => el($BC, 'object') },
     );
     is [statuses($r2)], [], '* permits every effect kind at any scope';
+    is scalar(grep { $_->{ln} ne 'status' } starts($r2)), 4,
+        '... and forwards every one of them';
 }
 
 # ── unit: sandbox has no qualifier — bare or * only ───────────────────────
@@ -278,6 +280,7 @@ sub gate ($grant) { Amin::Auth::Egress->new(Log => CapLog->new, grant => $grant)
         { s => el($AI, 'chat') }, { e => el($AI, 'chat') },
     );
     is [statuses($r)], [], 'a list grant is honoured across domains';
+    is scalar(grep { $_->{ln} ne 'status' } starts($r)), 2, '... forwarding both';
 }
 
 # ── unit: identities mirror the filters that read them ───────────────────
@@ -309,6 +312,44 @@ sub gate ($grant) { Amin::Auth::Egress->new(Log => CapLog->new, grant => $grant)
     is [statuses(drive(gate('spawn:worker'),
         { s => el($AMIN, 'spawn', name => 'worker') }, { e => el($AMIN, 'spawn') }))],
         [], '... a nameless id falls back to name, which then does match';
+
+    # Spawn files the job under id // spawn_id; name is only the label.  A
+    # granted label must not admit an element the registry knows by another
+    # identity, and a grant on spawn_id must match.
+    is [statuses(drive(gate('spawn:prod-db'),
+        { s => el($AMIN, 'spawn', spawn_id => 'prod-db') },
+        { e => el($AMIN, 'spawn') }))],
+        [], 'spawn can be named by spawn_id — the identity it registers under';
+    my $hij = drive(gate('spawn:worker'),
+        { s => el($AMIN, 'spawn', spawn_id => 'prod-db', name => 'worker') },
+        { e => el($AMIN, 'spawn') },
+    );
+    my @hst = statuses($hij);
+    is scalar @hst, 1,
+        'a granted name does not admit a spawn the registry files under spawn_id';
+    is $hst[0]{target}, 'prod-db', '... the gate refuses on the registry identity';
+
+    # Same local name in another namespace is a second attribute, not a
+    # replacement: an empty shadow must not hide the value Signal will use,
+    # and an empty duplicate must not defeat a granted one.
+    my $shadow = el($AMIN, 'signal', id => 'job-7', target => '');
+    $shadow->{Attributes}{'{urn:shim}target'} = {
+        Name => 'target', LocalName => 'target', Prefix => 'shim',
+        NamespaceURI => 'urn:shim', Value => 'job-evil',
+    };
+    my $rs = drive(gate('signal:job-7'), { s => $shadow }, { e => el($AMIN, 'signal') });
+    my @sst = statuses($rs);
+    is scalar @sst, 1, 'an empty shadow target cannot hide the value Signal will use';
+    is $sst[0]{target}, 'job-evil', '... the gate and the filter agree on job-evil';
+
+    my $shadow2 = el($AMIN, 'signal', target => 'job-7');
+    $shadow2->{Attributes}{'{urn:shim}target'} = {
+        Name => 'target', LocalName => 'target', Prefix => 'shim',
+        NamespaceURI => 'urn:shim', Value => '',
+    };
+    is [statuses(drive(gate('signal:job-7'),
+        { s => $shadow2 }, { e => el($AMIN, 'signal') }))],
+        [], '... and an empty duplicate does not defeat the granted one';
 }
 
 # ── unit: proxy routing is outbound I/O — request and dial decision ──────
@@ -345,6 +386,11 @@ sub gate ($grant) { Amin::Auth::Egress->new(Log => CapLog->new, grant => $grant)
         { s => el($PROXY, 'backend', id => 'a', host => 'anything') },
         { e => el($PROXY, 'backend') }))],
         [], 'a bare proxy grant covers every host';
+
+    is [statuses(drive(gate('proxy:api.example'),
+        { s => el($AMIN, 'request', host => 'API.Example') },
+        { e => el($AMIN, 'request') }))],
+        [], 'hosts compare case-insensitively, like the router matches them';
 }
 
 # ── unit: the declared data-plane vocabulary is closed-world too ─────────
@@ -361,6 +407,15 @@ sub gate ($grant) { Amin::Auth::Egress->new(Log => CapLog->new, grant => $grant)
         { s => el($AMIN, 'vol') }, { e => el($AMIN, 'vol') },
         { s => el($AMIN, 'secret') }, { e => el($AMIN, 'secret') }))],
         [], 'bare tokens for each vocabulary kind allow them';
+
+    # ProfileValidator also lists <amin:bitcache>; it is a storage effect,
+    # the same as a bc:object element.
+    is scalar(statuses(drive(gate('command'),
+        { s => el($AMIN, 'bitcache') }, { e => el($AMIN, 'bitcache') }))),
+        1, 'the bitcache command is an ungranted storage effect';
+    is [statuses(drive(gate('storage'),
+        { s => el($AMIN, 'bitcache') }, { e => el($AMIN, 'bitcache') }))],
+        [], '... and a bare storage token allows it';
 }
 
 # ── unit: 'cap:' is a typo, not a bare capability ────────────────────────

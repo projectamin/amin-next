@@ -180,9 +180,9 @@ sub has_start ($r, $ln) { scalar grep { $_->{ln} eq $ln } starts($r) }
     my $r = drive($f,
         { s => el($UI_NS, 'navigate', to => 'https://ok.test/') },
         { e => el($UI_NS, 'navigate') },
-        { s => el($UI_NS, 'image', url => 'https://img.test/a.png') },
+        { s => el($UI_NS, 'image', title => 'https://img.test/a.png') },
         { e => el($UI_NS, 'image') },
-        { s => el($UI_NS, 'asyncimage', src => 'http://img.test/b.png') },
+        { s => el($UI_NS, 'asyncimage', url => 'http://img.test/b.png') },
         { e => el($UI_NS, 'asyncimage') },
         { s => el($UI_NS, 'audio', src => 'https://cdn.test/c.mp3') },
         { e => el($UI_NS, 'audio') },
@@ -194,18 +194,48 @@ sub has_start ($r, $ln) { scalar grep { $_->{ln} eq $ln } starts($r) }
     is scalar @st, 1, 'the http media fetch is refused';
     is $st[0]{target}, 'http', '... naming the scheme it wanted';
     ok !has_start($r, 'audio'), '... and the sealed stream carries nothing after it';
+
+    # The identity is the attribute the target renders, not a decoy: image's
+    # src is its title, asyncimage's is url.  A same-named decoy cannot pass
+    # a scheme the fetched URL does not use.
+    my $decoy = drive(Amin::Filter::UI::Authority->new(Log => CapLog->new,
+        grant => 'fetch:https'),
+        { s => el($UI_NS, 'image', url => 'https://ok.test/a.png',
+                                   title => 'http://evil.test/a.png') },
+        { e => el($UI_NS, 'image') },
+    );
+    is scalar(statuses($decoy)), 1,
+        'image is fetched from title — a decoy url does not launder its scheme';
+    my $decoy2 = drive(Amin::Filter::UI::Authority->new(Log => CapLog->new,
+        grant => 'fetch:https'),
+        { s => el($UI_NS, 'asyncimage', src => 'https://ok.test/b.png',
+                                        url => 'http://evil.test/b.png') },
+        { e => el($UI_NS, 'asyncimage') },
+    );
+    is scalar(statuses($decoy2)), 1,
+        'asyncimage is fetched from url, not the decoy src';
 }
 
 # ── unit: a bare capability allows any scope; * allows everything ─────────
 {
     my $bare = Amin::Filter::UI::Authority->new(Log => CapLog->new, grant => 'form');
     my $r = drive($bare,
-        { s => el($UI_NS, 'button', action => 'send') }, { e => el($UI_NS, 'button') },
-        { s => el($UI_NS, 'field', action => 'other') }, { e => el($UI_NS, 'field') },
+        { s => el($UI_NS, 'form', action => 'send') }, { e => el($UI_NS, 'form') },
+        { s => el($UI_NS, 'form', action => 'other') }, { e => el($UI_NS, 'form') },
     );
     is scalar(grep { $_->{ln} ne 'status' } starts($r)), 2,
         'a bare capability covers every scope of that capability';
     is [statuses($r)], [], '... with no refusal';
+
+    # Controls are data: the enclosing form owns the action, and no target
+    # reads one off a control — so a scoped grant does not refuse them.
+    my $ctl = drive(Amin::Filter::UI::Authority->new(Log => CapLog->new,
+        grant => 'swap:x'),
+        { s => el($UI_NS, 'button', title => 'Go') }, { e => el($UI_NS, 'button') },
+        { s => el($UI_NS, 'field', name => 'q') }, { e => el($UI_NS, 'field') },
+    );
+    is [statuses($ctl)], [], 'form controls pass as data, unscoped';
+    is scalar(grep { $_->{ln} eq 'button' } starts($ctl)), 1, '... and are forwarded';
 
     my $all = Amin::Filter::UI::Authority->new(Log => CapLog->new, grant => '*');
     my $r2 = drive($all,
@@ -243,7 +273,7 @@ sub has_start ($r, $ln) { scalar grep { $_->{ln} eq $ln } starts($r) }
         grant => ['swap:ok']);
     my $r = drive($f,
         { s => el($UI_NS, 'swap', for => 'ok') },
-        { s => el($UI_NS, 'image', url => 'https://x.test/i.png') },
+        { s => el($UI_NS, 'image', title => 'https://x.test/i.png') },
         { c => 'child' },
         { e => el($UI_NS, 'image') },
         { c => 'peer' },
