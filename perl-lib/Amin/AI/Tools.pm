@@ -450,10 +450,12 @@ sub _exec_profile ($root, $dir, $argv) {
 sub _exec_text ($sink) {
     my $st   = $sink->{status} // {};
     my $kind = $sink->{exit_kind} // $st->{exit_kind} // '';
-    my $rc   = defined $st->{rc} ? $st->{rc} : '';
+    my $rc     = defined $st->{rc} ? $st->{rc} : '';
+    my $detail = $st->{detail} // '';
     if ($kind eq 'sandbox_missing_abi' || $kind eq 'sandbox_violation'
-            || $kind eq 'net_missing_abi') {
-        my $why = $st->{detail} // '';
+            || $kind eq 'net_missing_abi'
+            || ($detail ne '' && $rc ne '' && $rc ne '0')) {
+        my $why = $detail;
         $why = _clip($sink->{err}, ERR_BYTES) unless length $why;
         $why =~ s/\s+\z//;
         if (!length $why && $kind eq 'sandbox_missing_abi' && $^O ne 'linux') {

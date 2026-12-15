@@ -269,6 +269,15 @@ is $T->root, Cwd::realpath($WS), '... at its real path';
 
 # ── exec fails closed where the kernel cannot confine it ────────────────
 {
+    my $setup = Amin::AI::Tools::_exec_text({
+        status    => { rc => 6, exit_kind => 'nonzero',
+                       detail => 'cgroup_apply: no cgroup v2 delegation' },
+        exit_kind => 'nonzero',
+    });
+    is $setup->{ok}, 0, 'a sandbox setup failure is not reported as success';
+    like $setup->{text}, qr/sandbox refused.*cgroup_apply/,
+        '... and keeps the setup reason as a refusal';
+
     my $r = $T->run(name => 'exec', args => { argv => ['echo', 'hi'] });
     is ref $r, 'HASH', 'exec returns a result';
     like $r->{text}, qr/\S/, '... with something to read';

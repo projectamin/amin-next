@@ -167,6 +167,7 @@ sub execute ($self) {
     $meta{pid}       = $r->{pid}       if defined $r->{pid};
     $meta{duration}  = sprintf('%.3f', $r->{duration}) if defined $r->{duration};
     $meta{exit_kind} = $r->{exit_kind} if defined $r->{exit_kind};
+    $meta{detail}    = $r->{sb_msg}    if defined $r->{sb_msg} && length $r->{sb_msg};
 
     if ($log) {
         my $ok = $kind eq 'success';
