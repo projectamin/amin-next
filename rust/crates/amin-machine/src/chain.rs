@@ -11,7 +11,9 @@ use bsax::vocab::Vocab;
 
 use crate::gate::LazyGate;
 use crate::spec::{Spec, SpecFilter};
-use crate::{filter_cfg, Filter, FilterArgs, Log, MachineError, Node, Registry};
+use crate::{
+    filter_cfg, Filter, FilterArgs, Log, MachineError, Node, Registry, RequestScope, SharedScope,
+};
 
 /// Which optional `late` regions are active for a run (the Perl
 /// `late_filters_enable`). All default on.
@@ -62,6 +64,16 @@ pub struct ChainContext {
     pub proxy: Option<Rc<dyn Any>>,
     /// Which optional `late` regions compose.
     pub late_enable: LateEnable,
+    /// The single request grant shared by authority domains.
+    pub grant: Option<String>,
+    /// A transport-presented ZCap token.
+    pub zcap_token: Option<String>,
+    /// The shared request scope (verified-token permissions).
+    pub scope: SharedScope,
+    /// Raw verification keys trusted as ZCap anchors.
+    pub trust_anchors: Vec<Vec<u8>>,
+    /// Refuse a spec whose filter classes this binary does not carry.
+    pub strict_spec: bool,
 }
 
 impl ChainContext {
@@ -77,7 +89,21 @@ impl ChainContext {
             render: None,
             proxy: None,
             late_enable: LateEnable::default(),
+            grant: None,
+            zcap_token: None,
+            scope: Rc::new(RefCell::new(RequestScope::default())),
+            trust_anchors: Vec::new(),
+            strict_spec: true,
         }
+    }
+
+    /// Permit spec filter classes this binary does not carry to be skipped
+    /// (the explicit opt-out for embedders that intentionally run a shared
+    /// spec with only a subset of filters, such as the proxy).
+    #[must_use]
+    pub fn allow_unregistered(mut self) -> Self {
+        self.strict_spec = false;
+        self
     }
 }
 
@@ -93,6 +119,9 @@ impl ChainContext {
 /// * each gate is inserted *before* its region's statics, so it sits at the
 ///   region's innermost boundary.
 pub fn build_chain(base: Node, ctx: &ChainContext, spec: &Spec) -> Result<Node, MachineError> {
+    if ctx.strict_spec {
+        ctx.registry.validate(spec)?;
+    }
     let mut head = base;
 
     // The shared `ui:` render context is a declared contract fact
@@ -146,6 +175,10 @@ pub fn build_chain(base: Node, ctx: &ChainContext, spec: &Spec) -> Result<Node, 
                     element: f.meta.get("element").cloned(),
                     render: render.clone(),
                     proxy: ctx.proxy.clone(),
+                    grant: ctx.grant.clone(),
+                    zcap_token: ctx.zcap_token.clone(),
+                    scope: ctx.scope.clone(),
+                    trust_anchors: ctx.trust_anchors.clone(),
                     cfg: filter_cfg(&f.meta),
                 };
                 head = Rc::new(RefCell::new(ctor(args)));

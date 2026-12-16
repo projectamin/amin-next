@@ -24,10 +24,15 @@
 //! leaf's text on close, so the two implementations render byte-identical
 //! pages.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 use std::sync::Arc;
 
-use amin_sax::{Attributes, ContentHandler, SaxError};
+use amin_machine::{
+    node, AuthorityGate, Domain, Filter, FilterArgs, Node, RequestScope, SharedScope, ZCapFilter,
+};
+use amin_sax::{Attribute, AttributeList, Attributes, ContentHandler, SaxError};
 
 use crate::acme::AcmeKey;
 use crate::app::Product;
@@ -66,6 +71,12 @@ pub struct RenderCtx {
     /// no filter claims. `Err` records a key the bundle declared but that would
     /// not open — the responder then fails the render, as the Perl filter dies.
     pub acme: Result<Option<Arc<AcmeKey>>, String>,
+    /// The host request grant (when no verified ZCap token binds the scope).
+    pub grant: Option<String>,
+    /// A transport-presented ZCap token, verified by the chain's ZCap filter.
+    pub zcap_token: Option<String>,
+    /// Raw ML-DSA-87 verification keys trusted as ZCap anchors.
+    pub trust_anchors: Vec<Vec<u8>>,
 }
 
 impl Default for RenderCtx {
@@ -74,6 +85,9 @@ impl Default for RenderCtx {
             catalog: Vec::new(),
             store: Store::default(),
             acme: Ok(None),
+            grant: None,
+            zcap_token: None,
+            trust_anchors: Vec::new(),
         }
     }
 }
@@ -176,29 +190,115 @@ fn clark(attrs: &[(&str, &str)]) -> Attrs {
     map
 }
 
-/// Drives the app fragment: the `<amin:profile>` root and its single
-/// `<shop:request>`/`<shop:action>` child.
-///
-/// The `<shop:...>` element is swallowed by the app filter ([`Shop`]), built
-/// around the renderer, which emits the `ui:` IR straight into it.  Document
-/// level character data is forwarded to the renderer: in HTML mode the
-/// serializer drops it (no kept XHTML scope is open, so the envelope
-/// contributes nothing), while in text mode it is emitted verbatim — exactly as
-/// the Perl chain does.
-///
-/// An `<amin:acme-challenge>` element is the HTTP-01 responder
-/// ([`crate::acme`], ≈ `Amin::Filter::Acme`): its key authorization is emitted
-/// as character data, so a `text/plain` route serves it byte-exact.  An
-/// `acme-order` element (the issuance client) is driven out of band by
-/// `amin-acme`/the Perl filter, never on the render path.
-struct DocDriver<'a> {
-    catalog: &'a [Product],
-    store: &'a mut Store,
-    acme: &'a Result<Option<Arc<AcmeKey>>, String>,
-    out: &'a mut Renderer,
+/// Terminal filter: projects `ui:` IR into the serializer and answers the
+/// ACME HTTP-01 challenge, exactly as the Perl late projection fleet plus
+/// `Amin::Filter::Acme` do.
+struct ProjectionFilter {
+    catalog: Rc<Vec<Product>>,
+    store: Rc<RefCell<Store>>,
+    acme: Rc<Result<Option<Arc<AcmeKey>>, String>>,
+    out: Rc<RefCell<Renderer>>,
 }
 
-impl ContentHandler for DocDriver<'_> {
+impl Filter for ProjectionFilter {
+    fn handler(&self) -> Option<Node> {
+        None
+    }
+
+    fn start_document(&mut self) -> Result<(), SaxError> {
+        self.out.borrow_mut().start_document()
+    }
+
+    fn start_element(
+        &mut self,
+        uri: &str,
+        local: &str,
+        _q: &str,
+        atts: &dyn Attributes,
+    ) -> Result<(), SaxError> {
+        let _ = (&self.catalog, &self.store);
+        if uri == crate::UI_NS {
+            let mut a: Vec<(&str, &str)> = Vec::with_capacity(atts.length());
+            for i in 0..atts.length() {
+                let ln = atts.local_name(i);
+                if !ln.is_empty() {
+                    a.push((ln, atts.value(i)));
+                }
+            }
+            self.out.borrow_mut().start(local, &a)?;
+        } else if uri == AMIN_NS && local == "acme-challenge" {
+            let token = atts.value_of_local("token").unwrap_or("");
+            match &*self.acme {
+                Ok(Some(key)) => self.out.borrow_mut().text(&key.key_authorization(token))?,
+                Ok(None) => {}
+                Err(e) => return Err(SaxError::NotRecognized(format!("acme: {e}"))),
+            }
+        }
+        Ok(())
+    }
+
+    fn characters(&mut self, ch: &str) -> Result<(), SaxError> {
+        self.out.borrow_mut().text(ch)
+    }
+
+    fn end_element(&mut self, uri: &str, local: &str, _q: &str) -> Result<(), SaxError> {
+        if uri == crate::UI_NS {
+            self.out.borrow_mut().end(local)?;
+        }
+        Ok(())
+    }
+}
+
+/// A `UiSink` that forwards emitted `ui:` events to the next chain node.
+struct NodeSink {
+    node: Option<Node>,
+}
+
+impl UiSink for NodeSink {
+    fn start(&mut self, kind: &str, attrs: &[(&str, &str)]) -> Result<(), SaxError> {
+        let mut list = AttributeList::with_capacity(attrs.len());
+        for (k, v) in attrs {
+            list.push(Attribute {
+                prefix: String::new(),
+                local_name: (*k).to_string(),
+                namespace_uri: String::new(),
+                q_name: (*k).to_string(),
+                value: (*v).to_string(),
+            });
+        }
+        if let Some(n) = &self.node {
+            n.borrow_mut()
+                .start_element(crate::UI_NS, kind, kind, &list)?;
+        }
+        Ok(())
+    }
+
+    fn text(&mut self, text: &str) -> Result<(), SaxError> {
+        if let Some(n) = &self.node {
+            n.borrow_mut().characters(text)?;
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, kind: &str) -> Result<(), SaxError> {
+        if let Some(n) = &self.node {
+            n.borrow_mut().end_element(crate::UI_NS, kind, kind)?;
+        }
+        Ok(())
+    }
+}
+
+/// The app's element filter: swallows `<shop:request>`/`<shop:action>` and
+/// emits the canonical `ui:` IR into the late UI-authority gate.
+struct ShopFilter {
+    catalog: Rc<Vec<Product>>,
+    store: Rc<RefCell<Store>>,
+    handler: Option<Node>,
+}
+
+impl Filter for ShopFilter {
+    amin_machine::filter_handler!();
+
     fn start_element(
         &mut self,
         uri: &str,
@@ -208,45 +308,89 @@ impl ContentHandler for DocDriver<'_> {
     ) -> Result<(), SaxError> {
         if uri == SHOP_NS {
             let a = attr_map(atts);
-            let mut shop = Shop::new(self.catalog, &mut *self.store, &mut *self.out);
+            let mut sink = NodeSink {
+                node: self.handler.clone(),
+            };
+            let catalog = Rc::clone(&self.catalog);
+            let mut store = self.store.borrow_mut();
+            let mut shop = Shop::new(&catalog, &mut store, &mut sink);
             match local {
                 "request" => shop.request(&a)?,
                 "action" => shop.action(&a)?,
                 _ => {}
             }
-        } else if uri == crate::UI_NS {
-            // A fragment may be canonical `ui:` IR: project it exactly as the
-            // Perl fleet's element filters do (the HtmlTarget owns the mapping).
-            let mut a: Vec<(&str, &str)> = Vec::with_capacity(atts.length());
-            for i in 0..atts.length() {
-                let ln = atts.local_name(i);
-                if !ln.is_empty() {
-                    a.push((ln, atts.value(i)));
-                }
-            }
-            self.out.start(local, &a)?;
-        } else if uri == AMIN_NS && local == "acme-challenge" {
-            // The key authorization is a pure function of the account key, so
-            // the responder holds no per-challenge state.
-            let token = atts.value_of_local("token").unwrap_or("");
-            match self.acme {
-                Ok(Some(key)) => self.out.text(&key.key_authorization(token))?,
-                Ok(None) => {} // no responder declared: the element is inert
-                Err(e) => return Err(SaxError::NotRecognized(format!("acme: {e}"))),
-            }
+            return Ok(());
+        }
+        if let Some(h) = &self.handler {
+            h.borrow_mut()
+                .start_element(uri, local, _q, atts)?;
+        }
+        Ok(())
+    }
+
+    fn end_element(&mut self, uri: &str, local: &str, q: &str) -> Result<(), SaxError> {
+        if uri == SHOP_NS {
+            return Ok(());
+        }
+        if let Some(h) = &self.handler {
+            h.borrow_mut().end_element(uri, local, q)?;
         }
         Ok(())
     }
 
     fn characters(&mut self, ch: &str) -> Result<(), SaxError> {
-        self.out.text(ch)
-    }
-
-    fn end_element(&mut self, uri: &str, local: &str, _q: &str) -> Result<(), SaxError> {
-        if uri == crate::UI_NS {
-            self.out.end(local)?;
+        if let Some(h) = &self.handler {
+            h.borrow_mut().characters(ch)?;
         }
         Ok(())
+    }
+}
+
+/// Drives the composed chain from the parser.
+struct ChainDriver {
+    head: Node,
+}
+
+impl ContentHandler for ChainDriver {
+    fn start_element(
+        &mut self,
+        uri: &str,
+        local: &str,
+        q: &str,
+        atts: &dyn Attributes,
+    ) -> Result<(), SaxError> {
+        self.head
+            .borrow_mut()
+            .start_element(uri, local, q, atts)
+    }
+
+    fn characters(&mut self, ch: &str) -> Result<(), SaxError> {
+        self.head.borrow_mut().characters(ch)
+    }
+
+    fn end_element(&mut self, uri: &str, local: &str, q: &str) -> Result<(), SaxError> {
+        self.head.borrow_mut().end_element(uri, local, q)
+    }
+}
+
+fn chain_args(
+    next: Node,
+    ctx: &RenderCtx,
+    scope: &SharedScope,
+) -> FilterArgs {
+    FilterArgs {
+        handler: Some(next),
+        log: None,
+        mode: "render".to_string(),
+        name: None,
+        element: None,
+        render: None,
+        proxy: None,
+        grant: ctx.grant.clone(),
+        zcap_token: ctx.zcap_token.clone(),
+        scope: Rc::clone(scope),
+        trust_anchors: ctx.trust_anchors.clone(),
+        cfg: BTreeMap::new(),
     }
 }
 
@@ -285,22 +429,53 @@ fn render_into(
         "<amin:profile xmlns:amin=\"{AMIN_NS}\" xmlns:shop=\"{SHOP_NS}\">{inflated}\n</amin:profile>"
     );
 
-    let mut renderer = if text {
+    let renderer = if text {
         Renderer::new_text()
     } else {
         Renderer::new()
     };
-    renderer.start_document()?;
-    {
-        let mut driver = DocDriver {
-            catalog: &ctx.catalog,
-            store: &mut ctx.store,
-            acme: &ctx.acme,
-            out: &mut renderer,
+    let out = Rc::new(RefCell::new(renderer));
+    let catalog = Rc::new(ctx.catalog.clone());
+    let store = Rc::new(RefCell::new(std::mem::take(&mut ctx.store)));
+    let acme = Rc::new(ctx.acme.clone());
+    let scope: SharedScope = Rc::new(RefCell::new(RequestScope::default()));
+
+    // Compose the chain innermost-first: projection ← UI authority ← Shop ←
+    // Egress ← ZCap, the spec order (`late` inside `middle` inside `begin`).
+    let mut head = node(ProjectionFilter {
+        catalog: Rc::clone(&catalog),
+        store: Rc::clone(&store),
+        acme: Rc::clone(&acme),
+        out: Rc::clone(&out),
+    });
+    let args = chain_args(head, ctx, &scope);
+    head = node(AuthorityGate::new(Domain::Ui, &args));
+    let ui = head;
+    head = node(ShopFilter {
+        catalog,
+        store: Rc::clone(&store),
+        handler: Some(ui),
+    });
+    let args = chain_args(head, ctx, &scope);
+    head = node(AuthorityGate::new(Domain::Egress, &args));
+    let args = chain_args(head, ctx, &scope);
+    head = node(ZCapFilter::new(&args));
+
+    let result = (|| -> Result<(), RenderError> {
+        head.borrow_mut().start_document()?;
+        let mut driver = ChainDriver {
+            head: Rc::clone(&head),
         };
         amin_sax::parse(&doc, &mut driver)?;
-    }
-    Ok(renderer.into_output())
+        head.borrow_mut().end_document()?;
+        Ok(())
+    })();
+
+    drop(head);
+    let output = std::mem::take(&mut *out.borrow_mut()).into_output();
+    ctx.store = std::mem::take(&mut *store.borrow_mut());
+    result?;
+    Ok(output)
 }
 
 /// Render `frag` (placeholders intact) with `values` and return a full page:

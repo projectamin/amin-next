@@ -22,7 +22,7 @@ use clap::Parser;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use amin_axa::adaptor::{body_cap, Request, Service};
+use amin_axa::adaptor::{body_cap, extract_zcap_token, Request, Service};
 use amin_axa::{App, Page};
 
 /// Cap on a request head, in bytes.
@@ -41,6 +41,12 @@ struct Cli {
     /// Listen address (`host:port`).
     #[arg(long)]
     listen: Option<String>,
+    /// Boot request grant applied when no verified ZCap token binds the scope.
+    #[arg(long)]
+    grant: Option<String>,
+    /// Raw ML-DSA-87 verification key file trusted as a ZCap anchor (repeatable).
+    #[arg(long = "trust-anchor")]
+    trust_anchors: Vec<String>,
 }
 
 #[tokio::main]
@@ -70,7 +76,24 @@ async fn main() -> ExitCode {
         }
     };
     let listen = cli.listen.unwrap_or_else(|| "127.0.0.1:8787".to_string());
-    let service = Arc::new(Service::new(app));
+    let mut service = Service::new(app);
+    if let Some(g) = cli.grant {
+        service = service.with_grant(g);
+    }
+    if !cli.trust_anchors.is_empty() {
+        let mut anchors = Vec::with_capacity(cli.trust_anchors.len());
+        for path in &cli.trust_anchors {
+            match std::fs::read(path) {
+                Ok(bytes) => anchors.push(bytes),
+                Err(e) => {
+                    eprintln!("amin-axa: trust anchor {path}: {e}");
+                    return ExitCode::from(3);
+                }
+            }
+        }
+        service = service.with_trust_anchors(anchors);
+    }
+    let service = Arc::new(service);
 
     let listener = match TcpListener::bind(&listen).await {
         Ok(l) => l,
@@ -159,6 +182,10 @@ async fn dispatch(
         cookie: header(&headers, "cookie").map(str::to_string),
         body,
         body_too_large: too_large,
+        zcap_token: extract_zcap_token(
+            header(&headers, "x-amin-zcap"),
+            header(&headers, "authorization"),
+        ),
     };
     let head_only = req.method == "HEAD";
     let page = service.handle(&req);

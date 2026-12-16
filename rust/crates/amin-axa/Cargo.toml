@@ -19,6 +19,9 @@ thiserror.workspace    = true
 tokio.workspace        = true
 clap                   = { version = "4", features = ["derive"] }
 
+[dev-dependencies]
+bitcache = { path = "../bitcache" }
+
 [lib]
 name = "amin_axa"
 path = "src/lib.rs"

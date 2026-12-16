@@ -24,7 +24,7 @@ use amin_sax::{Attributes, SaxError};
 use crate::spec::SpecFilter;
 use crate::{
     filter_cfg, AmbiguousBinding, ChainContext, Filter, FilterArgs, Log, MachineError, Node,
-    Registry,
+    Registry, SharedScope,
 };
 
 /// One currently-spliced candidate.
@@ -49,6 +49,10 @@ pub(crate) struct LazyGate {
     target: String,
     render: Option<Rc<dyn Any>>,
     proxy: Option<Rc<dyn Any>>,
+    grant: Option<String>,
+    zcap_token: Option<String>,
+    scope: SharedScope,
+    trust_anchors: Vec<Vec<u8>>,
     registry: Rc<Registry>,
     candidates: Vec<SpecFilter>,
     active: Vec<Active>,
@@ -72,6 +76,10 @@ impl LazyGate {
             target: ctx.ui_os.clone(),
             render: ctx.render.clone(),
             proxy: ctx.proxy.clone(),
+            grant: ctx.grant.clone(),
+            zcap_token: ctx.zcap_token.clone(),
+            scope: ctx.scope.clone(),
+            trust_anchors: ctx.trust_anchors.clone(),
             registry: ctx.registry.clone(),
             candidates,
             active: Vec::new(),
@@ -289,6 +297,10 @@ impl LazyGate {
             element: candidate.meta.get("element").cloned(),
             render: self.render.clone(),
             proxy: self.proxy.clone(),
+            grant: self.grant.clone(),
+            zcap_token: self.zcap_token.clone(),
+            scope: self.scope.clone(),
+            trust_anchors: self.trust_anchors.clone(),
             cfg: filter_cfg(&candidate.meta),
         };
         let node: Node = Rc::new(RefCell::new(ctor(args)));

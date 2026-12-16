@@ -50,6 +50,9 @@ pub struct Request {
     /// Whether the transport hit the body cap while reading (a POST then gets
     /// a 413 before any parsing).
     pub body_too_large: bool,
+    /// The ZCap credential presented by the transport (`x-amin-zcap` or
+    /// `Authorization: Bearer`), already trimmed.
+    pub zcap_token: Option<String>,
 }
 
 /// The app surface: the loaded bundle and the process-scoped session store.
@@ -64,6 +67,10 @@ pub struct Service {
     /// memoised `_acme_key`).  `Ok(None)` when the bundle declares no HTTP-01
     /// responder; `Err` when it declared a key that would not open.
     acme: OnceLock<Result<Option<Arc<AcmeKey>>, String>>,
+    /// The host request grant used when no verified token binds the scope.
+    grant: Option<String>,
+    /// Raw ML-DSA-87 verification keys trusted as ZCap anchors.
+    trust_anchors: Vec<Vec<u8>>,
 }
 
 impl Service {
@@ -74,7 +81,23 @@ impl Service {
             app,
             store: Mutex::new(Store::new()),
             acme: OnceLock::new(),
+            grant: None,
+            trust_anchors: Vec::new(),
         }
+    }
+
+    /// Set the boot request grant (≈ `Amin::AXA::HTTP->new(grant => ...)`).
+    #[must_use]
+    pub fn with_grant(mut self, grant: impl Into<String>) -> Self {
+        self.grant = Some(grant.into());
+        self
+    }
+
+    /// Set the ZCap trust anchors trusted for this service.
+    #[must_use]
+    pub fn with_trust_anchors(mut self, anchors: Vec<Vec<u8>>) -> Self {
+        self.trust_anchors = anchors;
+        self
     }
 
     /// The loaded bundle.
@@ -121,7 +144,7 @@ impl Service {
                 }
                 // reserved, applied last
                 vals.set("sid", &sid).set("csrf", &rec.csrf);
-                self.render(&r.fragment, &vals, content_type_for(r.r#type.as_deref()))
+                self.render(&r.fragment, &vals, content_type_for(r.r#type.as_deref()), req)
             } else if !self.app.routes_at(path).is_empty() || !self.app.actions_at(path).is_empty() {
                 err(405, "method not allowed")
             } else {
@@ -163,7 +186,7 @@ impl Service {
                                 vals.set(k, v);
                             }
                             vals.set("sid", &sid).set("csrf", &rec.csrf);
-                            self.render(&a.fragment, &vals, content_type_for(a.r#type.as_deref()))
+                            self.render(&a.fragment, &vals, content_type_for(a.r#type.as_deref()), req)
                         }
                     }
                 }
@@ -212,12 +235,15 @@ impl Service {
     /// resolved `content_type` (the route/action's declared media type via
     /// [`content_type_for`]) selects the serializer.  A parse failure is a 500
     /// (≈ `Amin::AXA::HTTP::render`).
-    fn render(&self, frag: &str, vals: &Values, content_type: &str) -> Page {
+    fn render(&self, frag: &str, vals: &Values, content_type: &str, req: &Request) -> Page {
         let mut guard = self.store.lock().expect("store mutex");
         let mut ctx = RenderCtx {
             catalog: self.app.catalog().to_vec(),
             store: std::mem::take(&mut *guard),
             acme: self.acme_key().clone(),
+            grant: self.grant.clone(),
+            zcap_token: req.zcap_token.clone(),
+            trust_anchors: self.trust_anchors.clone(),
         };
         let out = render_page(frag, vals, &[], content_type, &mut ctx);
         *guard = ctx.store;
@@ -252,6 +278,33 @@ fn err(code: u16, msg: &str) -> Page {
             "text/plain; charset=utf-8".to_string(),
         )],
         body: format!("{code} {msg}\n"),
+    }
+}
+
+/// The request's ZCap credential: `x-amin-zcap` or `Authorization: Bearer …`,
+/// trimmed (≈ `Amin::AXA::HTTP::_request_zcap_token`). The token itself is
+/// verified by the chain's ZCap filter, never here.
+#[must_use]
+pub fn extract_zcap_token(
+    x_amin_zcap: Option<&str>,
+    authorization: Option<&str>,
+) -> Option<String> {
+    let mut tok = x_amin_zcap.unwrap_or("");
+    if tok.is_empty() {
+        let auth = authorization.unwrap_or("");
+        let t = auth.trim();
+        if t.len() > 7 && t[..7].eq_ignore_ascii_case("bearer ") {
+            let rest = t[7..].trim();
+            if !rest.is_empty() && !rest.chars().any(char::is_whitespace) {
+                tok = rest;
+            }
+        }
+    }
+    let tok = tok.trim();
+    if tok.is_empty() {
+        None
+    } else {
+        Some(tok.to_string())
     }
 }
 

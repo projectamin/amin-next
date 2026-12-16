@@ -26,9 +26,12 @@
 //!
 //! A filter is a [`Filter`]: an event handler that holds a `handler` link to
 //! its downstream and forwards to it by default. Filters Amin carries in Rust
-//! are declared to a [`Registry`] (the Rust form of `register`/`%FILTERS`);
-//! a spec filter whose class is not registered is skipped, exactly as Perl
-//! skips a class it cannot `require`.
+//! are declared to a [`Registry`] (the Rust form of `register`/`%FILTERS`).
+//! The default is fail-closed: a spec naming a class this binary does not
+//! carry is a boot/run error ([`MachineError::Unregistered`]) rather than a
+//! silently skipped filter. Embedders that intentionally run the shared spec
+//! with only a subset of filters (such as the proxy) opt out explicitly with
+//! [`ChainContext::allow_unregistered`].
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -40,14 +43,40 @@ use std::rc::Rc;
 
 use amin_sax::{Attributes, Locator, SaxError};
 
+pub mod authority;
 pub mod chain;
 mod bsax_front;
 mod gate;
 pub mod spec;
 pub mod uri;
+pub mod zcap;
 
 pub use chain::{build_chain, ChainContext, LateEnable, Machine};
+pub use authority::{AuthorityGate, Domain};
 pub use spec::{ClassAttrs, MachineSpec, Spec, SpecFilter, UiDialect};
+pub use zcap::ZCapFilter;
+
+/// Core Amin namespace (the `amin:` prefix).
+pub const AMIN_NS: &str = "http://projectamin.org/ns/2026/";
+/// The canonical `ui:` IR namespace.
+pub const UI_NS: &str = "http://projectamin.org/ns/ui/1";
+
+/// Shared request scope (the Rust peer of the Perl `$scope` hash).
+///
+/// `ZCap` publishes a verified token's signed permissions here; the authority
+/// gates read them as authoritative over the host `grant` whenever `seq > 0`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestScope {
+    /// Monotonic count of verified tokens for this request (0 = none verified).
+    pub seq: usize,
+    /// Verified token version (1 or 2).
+    pub version: u8,
+    /// The signed permission list from the verified token.
+    pub permissions: Vec<String>,
+}
+
+/// Shared handle to a request's [`RequestScope`].
+pub type SharedScope = Rc<RefCell<RequestScope>>;
 
 /// One node in a composed filter chain: a filter behind shared interior
 /// mutability, so a [`LazyGate`](gate::LazyGate) can splice a candidate in
@@ -97,6 +126,14 @@ pub struct FilterArgs {
     pub render: Option<Rc<dyn Any>>,
     /// The injected compiled context (for the proxy, the compiled profile).
     pub proxy: Option<Rc<dyn Any>>,
+    /// The single request grant shared by the authority domains.
+    pub grant: Option<String>,
+    /// A transport-presented ZCap token.
+    pub zcap_token: Option<String>,
+    /// The shared request scope (verified-token permissions).
+    pub scope: SharedScope,
+    /// Raw ML-DSA-87 verification keys trusted as ZCap anchors.
+    pub trust_anchors: Vec<Vec<u8>>,
     /// Every non-structural attribute declared on the `<filter>`, verbatim.
     pub cfg: BTreeMap<String, String>,
 }
@@ -114,12 +151,12 @@ struct Entry {
 /// The set of filter classes this binary carries (the Rust form of
 /// `Amin::Machine::Dispatcher::register` / `%FILTERS`).
 ///
-/// A spec names a class; [`build_chain`] composes it only if the registry
-/// holds it, otherwise the class is skipped — the same outcome as a Perl
-/// `require` that fails. The declared `verb` is the class's `sub name`: `None`
-/// means it has none (element-only binding), `Some("")` means it matches any
-/// `name` attribute, `Some("x")` means it matches only `name="x"`. This is how
-/// the machine knows a filter's verb without symbol-table reflection.
+/// A spec names a class; [`build_chain`] validates in strict mode that the
+/// registry carries every declared class and fails closed otherwise. The
+/// declared `verb` is the class's `sub name`: `None` means it has none
+/// (element-only binding), `Some("")` means it matches any `name` attribute,
+/// `Some("x")` means it matches only `name="x"`. This is how the machine knows
+/// a filter's verb without symbol-table reflection.
 #[derive(Default)]
 pub struct Registry {
     entries: BTreeMap<String, Entry>,
@@ -164,6 +201,18 @@ impl Registry {
     /// Every registered class name, in sorted order.
     pub fn classes(&self) -> impl Iterator<Item = &String> {
         self.entries.keys()
+    }
+
+    /// Fail-closed spec validation: every filter class the spec declares must
+    /// be carried by this binary. A missing class is a boot/run error rather
+    /// than a silently skipped filter.
+    pub fn validate(&self, spec: &Spec) -> Result<(), MachineError> {
+        for f in &spec.filters {
+            if !self.has(&f.class) {
+                return Err(MachineError::Unregistered(f.class.clone()));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -318,6 +367,11 @@ pub enum MachineError {
         .0.element, .0.namespace, .0.verb, .0.target, .0.priority, .0.first, .0.second
     )]
     Ambiguous(Box<AmbiguousBinding>),
+    /// A spec filter class is not registered in this binary (strict mode).
+    #[error(
+        "Amin: filter class {0} is declared in the machine spec but not registered in this binary"
+    )]
+    Unregistered(String),
     /// The source document (or a spec) was not well-formed XML.
     #[error(transparent)]
     Sax(#[from] SaxError),

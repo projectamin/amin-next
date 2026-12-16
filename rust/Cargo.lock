@@ -54,6 +54,7 @@ version = "0.1.0"
 dependencies = [
  "amin-machine",
  "amin-sax",
+ "bitcache",
  "clap",
  "rand 0.8.8",
  "sha2",

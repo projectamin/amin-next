@@ -386,7 +386,7 @@ fn run_chain(
         out: sink.clone(),
         handler: None,
     });
-    let mut ctx = ChainContext::new(Rc::new(registry()), "run", "tty");
+    let mut ctx = ChainContext::new(Rc::new(registry()), "run", "tty").allow_unregistered();
     ctx.log = log;
     ctx.proxy = Some(proxy);
     // The chain is `Rc`-based and never `Send`; it is built and dropped entirely
