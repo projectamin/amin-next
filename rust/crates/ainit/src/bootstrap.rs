@@ -91,27 +91,39 @@ pub fn served_ref(cmdline: &str) -> Option<String> {
 /// this board has no udev, so the partition is found by its GPT name in
 /// `/sys` and mounted by node.
 pub fn mount_frame_boot() -> Result<()> {
-    use std::ffi::CString;
-
     if mounted_at(FRAME_BOOT_MOUNTPOINT) {
         return Ok(());
     }
     let dev = find_partition(FRAME_BOOT_PARTNAME)
         .with_context(|| format!("no partition named {FRAME_BOOT_PARTNAME}"))?;
-    fs::create_dir_all(FRAME_BOOT_MOUNTPOINT)
-        .with_context(|| format!("creating {FRAME_BOOT_MOUNTPOINT}"))?;
 
-    let source = CString::new(dev.as_os_str().as_encoded_bytes())?;
-    let target = CString::new(FRAME_BOOT_MOUNTPOINT)?;
-    let fstype = CString::new("vfat")?;
-    let rc = unsafe {
-        libc::mount(source.as_ptr(), target.as_ptr(), fstype.as_ptr(), 0, std::ptr::null())
-    };
-    if rc != 0 {
-        let err = std::io::Error::last_os_error();
-        bail!("mounting {} at {FRAME_BOOT_MOUNTPOINT} failed: {err}", dev.display());
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+
+        fs::create_dir_all(FRAME_BOOT_MOUNTPOINT)
+            .with_context(|| format!("creating {FRAME_BOOT_MOUNTPOINT}"))?;
+
+        let source = CString::new(dev.as_os_str().as_encoded_bytes())?;
+        let target = CString::new(FRAME_BOOT_MOUNTPOINT)?;
+        let fstype = CString::new("vfat")?;
+        let rc = unsafe {
+            libc::mount(source.as_ptr(), target.as_ptr(), fstype.as_ptr(), 0, std::ptr::null())
+        };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            bail!("mounting {} at {FRAME_BOOT_MOUNTPOINT} failed: {err}", dev.display());
+        }
+        Ok(())
     }
-    Ok(())
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        bail!(
+            "mounting {} at {FRAME_BOOT_MOUNTPOINT} is unsupported on this platform (Linux-only)",
+            dev.display()
+        )
+    }
 }
 
 /// Resolve a GPT partition name to its `/dev` node by reading the uevent the

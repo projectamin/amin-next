@@ -52,6 +52,7 @@ pub mod content;
 pub mod crypto;
 pub mod fabric;
 pub mod map;
+pub mod perl_bridge;
 pub mod profile;
 pub mod sandbox;
 pub mod schedule;
@@ -67,6 +68,7 @@ mod bsax_front;
 mod gate;
 
 pub use chain::{build_chain, ChainContext, LateEnable, Machine};
+pub use perl_bridge::PerlFilterBridge;
 pub use authority::{AuthorityGate, Domain};
 pub use command::{CommandFilter, CommandSpec, Layout, COMMANDS};
 pub use spec::{ClassAttrs, MachineSpec, Spec, SpecFilter, UiDialect};
@@ -268,6 +270,24 @@ impl Registry {
                 verb: verb.map(str::to_string),
                 ctor,
             },
+        );
+    }
+
+    /// Declare a filter class backed by its Perl implementation through the
+    /// opt-in bridge (`perl-lib/Amin/Machine/perl-filter-bridge.pl`).
+    ///
+    /// This is how a Rust-default machine selects individual Perl filters:
+    /// register every native class as usual, then call this for the chosen
+    /// class (it replaces a native registration of the same name). `verb`
+    /// mirrors the Perl class's `sub name` — `None` for element-only filters,
+    /// `Some("")` for commands matching any `name`, `Some("x")` for one verb.
+    pub fn register_perl_bridge(&mut self, class: impl Into<String>, verb: Option<&str>) {
+        let class_name = class.into();
+        let class_for_ctor = class_name.clone();
+        self.register(
+            class_name,
+            verb,
+            Box::new(move |a: FilterArgs| Box::new(PerlFilterBridge::new(class_for_ctor.clone(), &a))),
         );
     }
 

@@ -1186,6 +1186,129 @@ fn profile_validator_accepts_complete_stages_and_forwards_spawn() {
     assert!(texts(&ev).contains("VALID_PROFILE_RUNS_XYZ"));
 }
 
+fn perl_filter_runtime_available() -> bool {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let perl_lib = root.join("perl-lib");
+    let local_lib = root.join("local/lib/perl5");
+    std::process::Command::new("perl")
+        .env_remove("PERL5OPT")
+        .arg("-I")
+        .arg(&perl_lib)
+        .arg("-I")
+        .arg(&local_lib)
+        .args(["-e", "use v5.38; require XML::SAX::Base; require JSON::PP; 1"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[test]
+fn perl_bridge_runs_a_selected_perl_filter_class() {
+    if !perl_filter_runtime_available() {
+        eprintln!("skipping: perl 5.38 + XML::SAX::Base unavailable");
+        return;
+    }
+    let spec = spec_for(&["Amin::Filter::Init::ProfileValidator"]);
+    let mut reg = Registry::new();
+    amin_machine::profile::register(&mut reg);
+    reg.register_perl_bridge("Amin::Filter::Init::ProfileValidator", None);
+    let reg = Rc::new(reg);
+    let log = Rc::new(RecLog::default());
+    let mut ctx = ChainContext::new(reg, "render", "tty");
+    ctx.log = Some(log.clone());
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let base = node(Rec {
+        events: events.clone(),
+    });
+    let spawn = r#"<amin:spawn amin:name="bad"><amin:command name="echo">
+        <amin:value>BRIDGE_MUST_NOT_RUN</amin:value>
+      </amin:command></amin:spawn>"#;
+    let xml = format!(
+        r#"<amin:profile xmlns:amin="{AMIN_NS}" amin:kind="metal-init-profile">{}{spawn}</amin:profile>"#,
+        stage_xml(&[1, 2, 4, 5, 6])
+    );
+    Machine::new(spec)
+        .run(base, &xml, &ctx)
+        .expect("bridge run");
+    let ev = events.borrow().clone();
+    let status = find_start(&ev, AMIN_NS, "status", "exit_kind", "init_profile_malformed")
+        .expect("Perl ProfileValidator must reject the missing stage");
+    assert_eq!(attr(status, "rc"), "2");
+    assert!(attr(status, "detail").contains("missing stages: order=3"));
+    assert!(!texts(&ev).contains("BRIDGE_MUST_NOT_RUN"));
+}
+
+#[test]
+fn perl_bridge_matches_command_verbs_and_forwards_text() {
+    if !perl_filter_runtime_available() {
+        eprintln!("skipping: perl 5.38 + XML::SAX::Base unavailable");
+        return;
+    }
+    let spec = spec_for(&["Amin::Command::Echo"]);
+    let mut reg = Registry::new();
+    reg.register_perl_bridge("Amin::Command::Echo", Some("echo"));
+    let reg = Rc::new(reg);
+    let log = Rc::new(RecLog::default());
+    let mut ctx = ChainContext::new(reg, "render", "tty");
+    ctx.log = Some(log);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let base = node(Rec {
+        events: events.clone(),
+    });
+    let xml = format!(
+        r#"<amin:profile xmlns:amin="{AMIN_NS}"><amin:command name="echo">
+            <amin:param name="text">hi there</amin:param>
+        </amin:command></amin:profile>"#
+    );
+    Machine::new(spec)
+        .run(base, &xml, &ctx)
+        .expect("bridged command run");
+    let ev = events.borrow().clone();
+    assert!(
+        has_start(&ev, AMIN_NS, "stream", "channel", "argv"),
+        "bridged Perl command must emit its argv stream: {:?}",
+        texts(&ev)
+    );
+    assert!(
+        texts(&ev).contains("echo hi there")
+            || texts(&ev).contains("echo")
+            || ev.iter().any(|e| matches!(e, Ev::Text(t) if t.contains("hi there"))),
+        "bridged command text should reach the output: {:?}",
+        texts(&ev)
+    );
+}
+
+#[test]
+fn perl_bridge_fails_closed_when_class_cannot_load() {
+    if !perl_filter_runtime_available() {
+        eprintln!("skipping: perl 5.38 + XML::SAX::Base unavailable");
+        return;
+    }
+    let class = "Amin::No::SuchFilter";
+    let spec = Spec {
+        filters: vec![SpecFilter {
+            class: class.to_string(),
+            meta: BTreeMap::new(),
+        }],
+        ..Default::default()
+    };
+    let mut reg = Registry::new();
+    reg.register_perl_bridge(class, None);
+    let reg = Rc::new(reg);
+    let ctx = ChainContext::new(reg, "render", "tty");
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let base = node(Rec { events });
+    let xml = format!(r#"<amin:profile xmlns:amin="{AMIN_NS}"/>"#);
+    let err = Machine::new(spec)
+        .run(base, &xml, &ctx)
+        .expect_err("missing Perl class must fail the run");
+    let msg = err.to_string();
+    assert!(msg.contains("perl filter bridge"), "{msg}");
+    assert!(msg.contains(class), "{msg}");
+    assert!(msg.contains("cannot load"), "{msg}");
+}
+
 // ── Fabric / Sandbox ───────────────────────────────────────────────────────
 
 #[test]
@@ -1357,8 +1480,7 @@ fn registry_covers_every_non_proxy_shared_spec_filter() {
     }
 }
 
-#[test]
-fn full_shared_spec_minus_proxy_builds_a_strict_chain() {
+fn shared_spec_minus_proxy() -> Spec {
     let filters: Vec<SpecFilter> = raw_filters()
         .into_iter()
         .filter(|r| !r.class.starts_with("Amin::Proxy::"))
@@ -1371,10 +1493,15 @@ fn full_shared_spec_minus_proxy_builds_a_strict_chain() {
             }
         })
         .collect();
-    let spec = Spec {
+    Spec {
         filters,
         ..Default::default()
-    };
+    }
+}
+
+#[test]
+fn full_shared_spec_minus_proxy_builds_a_strict_chain() {
+    let spec = shared_spec_minus_proxy();
     let reg = Rc::new(Registry::with_all());
     let ctx = ChainContext::new(reg, "render", "tty");
     let events = Rc::new(RefCell::new(Vec::new()));
@@ -1385,6 +1512,54 @@ fn full_shared_spec_minus_proxy_builds_a_strict_chain() {
         .expect("strict chain over the shared spec must compose");
     // Drop the composed chain.
     let _ = head;
+}
+
+#[test]
+fn shared_spec_runs_a_profile_end_to_end_without_perl() {
+    let spec = shared_spec_minus_proxy();
+    let reg = Rc::new(Registry::with_all());
+    let log = Rc::new(RecLog::default());
+    let mut ctx = ChainContext::new(reg, "render", "tty");
+    ctx.log = Some(log.clone());
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let base = node(Rec {
+        events: events.clone(),
+    });
+    let xml = format!(
+        r#"<amin:profile xmlns:amin="{AMIN_NS}" amin:kind="metal-init-profile">
+            <amin:stage amin:order="1" amin:name="hwcheck"/>
+            <amin:stage amin:order="2" amin:name="fw-update"/>
+            <amin:stage amin:order="3" amin:name="storage-init"/>
+            <amin:stage amin:order="4" amin:name="mesh-join"/>
+            <amin:stage amin:order="5" amin:name="supervisor"/>
+            <amin:stage amin:order="6" amin:name="workload-ready"/>
+            <amin:command name="echo">
+                <amin:param name="text">hello shared spec</amin:param>
+            </amin:command>
+        </amin:profile>"#
+    );
+    Machine::new(spec)
+        .run(base, &xml, &ctx)
+        .expect("shared spec profile must run without Perl");
+    let ev = events.borrow().clone();
+    assert!(
+        find_start(&ev, AMIN_NS, "status", "exit_kind", "init_profile_malformed").is_none(),
+        "valid profile must not be rejected"
+    );
+    assert!(
+        find_start(&ev, AMIN_NS, "stream", "channel", "argv").is_some(),
+        "the echo command must reach its argv stream"
+    );
+    assert!(
+        ev.iter().any(|e| matches!(e, Ev::Text(t) if t.contains("echo") && t.contains("hello shared spec"))),
+        "echo argv should carry the command text: {:?}",
+        texts(&ev)
+    );
+    assert!(
+        log.errors.borrow().is_empty(),
+        "unexpected errors: {:?}",
+        log.errors.borrow()
+    );
 }
 
 // ── Crypto / Storage toolchain-free failure paths ──────────────────────────
