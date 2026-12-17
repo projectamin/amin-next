@@ -16,6 +16,7 @@ amin-sax              = { path = "crates/amin-sax" }
 amin-machine          = { path = "crates/amin-machine" }
 
 blake3                = "1.5"
+flate2                = { version = "1", default-features = false, features = ["zlib-rs"] }
 cpufeatures           = "0.2"
 reed-solomon-16       = "0.1"
 libc                  = "0.2"

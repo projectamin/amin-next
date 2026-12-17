@@ -272,6 +272,13 @@ impl ZCapFilter {
             sc.permissions = parsed.permissions.clone();
             sc.version = if parsed.v2 { 2 } else { 1 };
             sc.seq += 1;
+            sc.tenant_id = parsed.tenant_id.clone();
+            sc.max_redundancy = parsed.max_redundancy;
+            sc.vpc_quota = parsed.vpc_quota;
+            sc.memory_tier = parsed.memory_tier;
+            sc.tiers = parsed.tiers.clone();
+            sc.zones = parsed.zones.clone();
+            sc.netpolicies = parsed.netpolicies.clone();
         }
         self.tier_set = parsed.tiers.iter().map(|s| s.to_ascii_lowercase()).collect();
         self.zone_set = parsed.zones.iter().map(|s| s.to_ascii_lowercase()).collect();

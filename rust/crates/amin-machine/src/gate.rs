@@ -66,6 +66,7 @@ impl LazyGate {
         handler: Node,
         ctx: &ChainContext,
         mut candidates: Vec<SpecFilter>,
+        render: Option<Rc<dyn Any>>,
     ) -> Result<Self, MachineError> {
         order_candidates(&mut candidates, &ctx.registry)?;
         Ok(Self {
@@ -74,7 +75,7 @@ impl LazyGate {
             log: ctx.log.clone(),
             mode: ctx.mode.clone(),
             target: ctx.ui_os.clone(),
-            render: ctx.render.clone(),
+            render,
             proxy: ctx.proxy.clone(),
             grant: ctx.grant.clone(),
             zcap_token: ctx.zcap_token.clone(),

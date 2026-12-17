@@ -7,7 +7,7 @@
 //! `Exec`, `Spawn`, `Signal`, `Download` and `Bitcache` classes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::rc::Rc;
@@ -251,8 +251,89 @@ impl CommandFilter {
             ]);
         }
 
+        if exec_style {
+            let (sb_ok, sb_detail) =
+                crate::sandbox::check_command(&argv, dir.as_deref());
+            if !sb_ok {
+                let detail = sb_detail.unwrap_or_else(|| "unknown".to_string());
+                if let Some(log) = &self.log {
+                    log.error(&format!(
+                        "[sandbox] closed-world violation: {detail}"
+                    ));
+                }
+                self.result_start("error", Some(&argv))?;
+                return self.result_status_close(&[
+                    ("kind", "error".into()),
+                    ("rc", "-4096".into()),
+                    ("exit_kind", "sandbox_violation".into()),
+                    ("detail", detail),
+                ]);
+            }
+        }
+
+        let sb_scope = crate::sandbox::current_scope_attrs();
+        let net_scope_id = crate::fabric::current_scope_id();
+        let net_scope = crate::fabric::current_scope_attrs();
+        let have_sb = sb_scope.as_ref().is_some_and(|s| !s.is_empty());
+        let have_net = net_scope.as_ref().is_some_and(|s| {
+            !s.is_empty()
+                && !s
+                    .get("mode")
+                    .map_or("host", String::as_str)
+                    .eq_ignore_ascii_case("host")
+        });
+        let mut sandbox_argv: Option<Vec<String>> = None;
+        let mut sandbox_stdin: Option<Vec<u8>> = None;
+        if exec_style && (have_sb || have_net) {
+            let bin = crate::util::tool_path(None, "AMIN_AMINEXEC", "aminexec");
+            if !crate::util::is_executable(Path::new(&bin)) {
+                return self.result_status_close(&[
+                    ("kind", "error".into()),
+                    ("rc", "-4097".into()),
+                    ("exit_kind", "sandbox_missing_abi".into()),
+                    (
+                        "detail",
+                        format!("aminexec binary not found or not executable: {bin}"),
+                    ),
+                ]);
+            }
+            let extra = crate::sandbox::SandboxExtra {
+                env: Some(env.clone()),
+                cwd: dir.clone(),
+                net: if have_net {
+                    crate::fabric::manifest_for_net(net_scope.as_ref(), net_scope_id)
+                } else {
+                    None
+                },
+            };
+            let scope: std::collections::BTreeMap<String, String> = if have_sb {
+                sb_scope.clone().unwrap_or_default()
+            } else {
+                std::collections::BTreeMap::new()
+            };
+            let manifest = crate::sandbox::build_manifest(&scope, &argv, &extra);
+            match crate::sandbox::encode_sandbox_stdin(&manifest) {
+                Ok(bytes) => {
+                    sandbox_argv = Some(vec![bin, "--sandbox-stdin".to_string()]);
+                    sandbox_stdin = Some(bytes);
+                }
+                Err(e) => {
+                    return self.result_status_close(&[
+                        ("kind", "error".into()),
+                        ("rc", "-4097".into()),
+                        ("exit_kind", "sandbox_missing_abi".into()),
+                        ("detail", format!("manifest encode failed: {e}")),
+                    ]);
+                }
+            }
+        }
+
         self.result_start("running", Some(&argv))?;
-        let r = self.run_process_streaming(&argv, env, dir)?;
+        let r = if let (Some(sargv), Some(sin)) = (&sandbox_argv, &sandbox_stdin) {
+            self.run_process_streaming(sargv, &BTreeMap::new(), &None, Some(sin))?
+        } else {
+            self.run_process_streaming(&argv, env, dir, None)?
+        };
         let failed = r.exception.is_some() || r.signal.is_some() || r.rc != 0;
         let kind = if failed { "error" } else { "success" };
         let msg = format!(
@@ -281,6 +362,11 @@ impl CommandFilter {
         if let Some(pid) = r.pid {
             meta.push(("pid", pid.to_string()));
         }
+        if let Some(detail) = &r.detail {
+            if !detail.is_empty() {
+                meta.push(("detail", detail.clone()));
+            }
+        }
         self.result_status_close(&meta)
     }
 
@@ -289,11 +375,16 @@ impl CommandFilter {
         argv: &[String],
         env: &BTreeMap<String, String>,
         dir: &Option<String>,
+        sandbox_stdin: Option<&[u8]>,
     ) -> Result<RunOutcome, SaxError> {
         let start = Instant::now();
         let mut cmd = Command::new(&argv[0]);
         cmd.args(&argv[1..]);
-        cmd.stdin(Stdio::null());
+        cmd.stdin(if sandbox_stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
         if let Some(d) = dir {
@@ -312,14 +403,33 @@ impl CommandFilter {
                     signal: None,
                     exit_kind: "exception",
                     exception: Some(e.to_string()),
+                    detail: None,
                 });
             }
         };
+        if let Some(bytes) = sandbox_stdin {
+            if let Some(mut pipe) = child.stdin.take() {
+                let data = bytes.to_vec();
+                std::thread::spawn(move || {
+                    let _ = pipe.write_all(&data);
+                });
+            }
+        }
         let pid = Some(child.id());
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let rx = spawn_process_readers(stdout, stderr);
-        self.drain_process_output(rx, None)?;
+        let sandboxed = sandbox_stdin.is_some();
+        let raw_err = self.drain_process_output(rx, None, if sandboxed { 1 } else { 0 })?;
+        let sb_pair = if sandboxed {
+            self.emit_decoded_err(&raw_err)?
+        } else {
+            None
+        };
+        let mut detail = sb_pair.as_ref().map(|(_, m)| m.clone());
+        if detail.as_deref() == Some("") {
+            detail = None;
+        }
 
         let wait = child.wait();
         let duration = start.elapsed().as_secs_f64();
@@ -331,38 +441,90 @@ impl CommandFilter {
                 signal: None,
                 exit_kind: "exception",
                 exception: Some(e.to_string()),
+                detail,
             },
             Ok(status) => {
                 let (rc, sig) = status_parts(status);
-                let (rc, exit_kind, signal) = if let Some(sig) = sig {
+                let (mut rc, mut exit_kind, mut signal_val) = if let Some(sig) = sig {
                     (-sig, "signal", Some(sig))
                 } else if rc != 0 {
                     (rc, "nonzero", None)
                 } else {
                     (0, "ok", None)
                 };
+                if let Some((code, _)) = &sb_pair {
+                    if *code < 0 {
+                        rc = *code;
+                        signal_val = None;
+                        exit_kind = sb_exit_kind(*code);
+                    }
+                }
                 RunOutcome {
                     pid,
                     duration,
                     rc,
-                    signal,
+                    signal: signal_val,
                     exit_kind,
                     exception: None,
+                    detail,
                 }
             }
         })
+    }
+
+    fn emit_decoded_err(&self, raw: &[u8]) -> Result<Option<(i32, String)>, SaxError> {
+        if raw.len() >= 5 {
+            let first4 = &raw[..4];
+            let code = i32::from_le_bytes([first4[0], first4[1], first4[2], first4[3]]);
+            let after = &raw[4..];
+            if let Some(nul) = after.iter().position(|&b| b == 0) {
+                let msg = String::from_utf8_lossy(&after[..nul]).into_owned();
+                let mut rem = &after[nul + 1..];
+                let start = rem
+                    .iter()
+                    .position(|b| !b.is_ascii_whitespace())
+                    .unwrap_or(rem.len());
+                rem = &rem[start..];
+                if !msg.is_empty() {
+                    if let Some(log) = &self.log {
+                        log.error(&format!("[err] {}", msg.trim_end()));
+                    }
+                }
+                if !rem.is_empty() {
+                    let text = String::from_utf8_lossy(rem);
+                    self.stream("err", &text)?;
+                }
+                return Ok(Some((code, msg)));
+            }
+        }
+        if !raw.is_empty() {
+            let text = String::from_utf8_lossy(raw);
+            if let Some(log) = &self.log {
+                log.error(&format!("[err] {}", text.trim_end()));
+            }
+            self.stream("err", &text)?;
+        }
+        Ok(None)
     }
 
     fn drain_process_output(
         &self,
         rx: mpsc::Receiver<(u8, Vec<u8>)>,
         log_name: Option<&str>,
-    ) -> Result<(), SaxError> {
+        err_mode: u8,
+    ) -> Result<Vec<u8>, SaxError> {
         let mut out_buf = String::new();
         let mut err_buf = String::new();
+        let mut raw_err = Vec::new();
         loop {
             match rx.recv() {
                 Ok((which, bytes)) => {
+                    if which == 1 && err_mode != 0 {
+                        raw_err.extend_from_slice(&bytes);
+                        if err_mode == 1 {
+                            continue;
+                        }
+                    }
                     let chunk = String::from_utf8_lossy(&bytes).into_owned();
                     let buf = if which == 0 { &mut out_buf } else { &mut err_buf };
                     buf.push_str(&chunk);
@@ -380,7 +542,7 @@ impl CommandFilter {
         if !err_buf.is_empty() {
             self.emit_process_line(1, &err_buf, log_name)?;
         }
-        Ok(())
+        Ok(raw_err)
     }
 
     fn emit_process_line(
@@ -528,18 +690,95 @@ impl CommandFilter {
             ]);
         }
 
+        let (sb_ok, sb_detail) =
+            crate::sandbox::check_command(&argv, dir.as_deref());
+        if !sb_ok {
+            let detail = sb_detail.unwrap_or_else(|| "unknown".to_string());
+            if let Some(log) = &self.log {
+                log.error(&format!("[sandbox] closed-world violation: {detail}"));
+            }
+            self.result_start("error", Some(&argv))?;
+            return self.result_status_close(&[
+                ("kind", "error".into()),
+                ("rc", "-4096".into()),
+                ("exit_kind", "sandbox_violation".into()),
+                ("detail", detail),
+            ]);
+        }
+
         self.result_start("running", Some(&argv))?;
-        let mut cmd = Command::new(&argv[0]);
-        cmd.args(&argv[1..]);
-        cmd.stdin(Stdio::null());
+        let sb_scope = crate::sandbox::current_scope_attrs();
+        let net_scope_id = crate::fabric::current_scope_id();
+        let net_scope = crate::fabric::current_scope_attrs();
+        let have_sb = sb_scope.as_ref().is_some_and(|s| !s.is_empty());
+        let have_net = net_scope.as_ref().is_some_and(|s| {
+            !s.is_empty()
+                && !s
+                    .get("mode")
+                    .map_or("host", String::as_str)
+                    .eq_ignore_ascii_case("host")
+        });
+        let mut sandboxed = false;
+        let mut cmd;
+        let mut stdin_bytes: Option<Vec<u8>> = None;
+        if have_sb || have_net {
+            let bin = crate::util::tool_path(None, "AMIN_AMINEXEC", "aminexec");
+            if !crate::util::is_executable(Path::new(&bin)) {
+                return self.result_status_close(&[
+                    ("kind", "error".into()),
+                    ("rc", "-4097".into()),
+                    ("exit_kind", "sandbox_missing_abi".into()),
+                    (
+                        "detail",
+                        format!("aminexec binary not found or not executable: {bin}"),
+                    ),
+                ]);
+            }
+            let extra = crate::sandbox::SandboxExtra {
+                env: Some(env.clone()),
+                cwd: dir.clone(),
+                net: if have_net {
+                    crate::fabric::manifest_for_net(net_scope.as_ref(), net_scope_id)
+                } else {
+                    None
+                },
+            };
+            let scope: std::collections::BTreeMap<String, String> = if have_sb {
+                sb_scope.clone().unwrap_or_default()
+            } else {
+                std::collections::BTreeMap::new()
+            };
+            let manifest = crate::sandbox::build_manifest(&scope, &argv, &extra);
+            match crate::sandbox::encode_sandbox_stdin(&manifest) {
+                Ok(bytes) => {
+                    stdin_bytes = Some(bytes);
+                }
+                Err(e) => {
+                    return self.result_status_close(&[
+                        ("kind", "error".into()),
+                        ("rc", "-4097".into()),
+                        ("exit_kind", "sandbox_missing_abi".into()),
+                        ("detail", format!("manifest encode failed: {e}")),
+                    ]);
+                }
+            }
+            cmd = Command::new(&bin);
+            cmd.arg("--sandbox-stdin");
+            cmd.stdin(Stdio::piped());
+            sandboxed = true;
+        } else {
+            cmd = Command::new(&argv[0]);
+            cmd.args(&argv[1..]);
+            cmd.stdin(Stdio::null());
+            if let Some(d) = dir {
+                cmd.current_dir(d);
+            }
+            for (k, v) in env {
+                cmd.env(k, v);
+            }
+        }
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
-        if let Some(d) = dir {
-            cmd.current_dir(d);
-        }
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
         match cmd.spawn() {
             Err(_) => self.result_status_close(&[
                 ("kind", "error".into()),
@@ -547,10 +786,17 @@ impl CommandFilter {
                 ("exit_kind", "exception".into()),
                 ("duration", "0.000".into()),
             ]),
-            Ok(child) => {
+            Ok(mut child) => {
+                if let Some(bytes) = stdin_bytes {
+                    if let Some(mut pipe) = child.stdin.take() {
+                        std::thread::spawn(move || {
+                            let _ = pipe.write_all(&bytes);
+                        });
+                    }
+                }
                 let pid = child.id();
                 self.stream("pid", &pid.to_string())?;
-                spawn_registry_insert(id, name, pid, child);
+                spawn_registry_insert(id, name, pid, child, sandboxed);
                 self.result_close()
             }
         }
@@ -606,11 +852,15 @@ impl CommandFilter {
         if pid > 0 {
             delivered = send_signal(pid, num);
         }
-        self.drain_process_output(rx, Some(&entry.name))?;
+        let raw_err = self.drain_process_output(
+            rx,
+            Some(&entry.name),
+            if entry.sandboxed { 2 } else { 0 },
+        )?;
         let wait = entry.child.wait();
         let duration = entry.created.elapsed().as_secs_f64();
 
-        let (mut rc, sig_seen, coredump, wait_err) = match wait {
+        let (mut rc, mut sig_seen, mut coredump, wait_err) = match wait {
             Err(e) => (1, 0, 0, Some(e.to_string())),
             Ok(status) => {
                 let (rc, sig) = status_parts(status);
@@ -618,7 +868,7 @@ impl CommandFilter {
                 (rc, sig.unwrap_or(0), core, None)
             }
         };
-        let exit_kind;
+        let mut exit_kind;
         if sig_seen != 0 {
             rc = -sig_seen;
             exit_kind = "signal";
@@ -629,6 +879,23 @@ impl CommandFilter {
             exit_kind = "ok";
         } else {
             exit_kind = "nonzero";
+        }
+        let sb_pair = if entry.sandboxed {
+            parse_sb_prefix(&raw_err)
+        } else {
+            None
+        };
+        let mut sb_msg_meta: Option<String> = None;
+        if let Some((code, msg)) = &sb_pair {
+            if *code < 0 {
+                rc = *code;
+                sig_seen = 0;
+                coredump = 0;
+                exit_kind = sb_exit_kind(*code);
+            }
+            if !msg.is_empty() {
+                sb_msg_meta = Some(msg.clone());
+            }
         }
         let kind = if exit_kind == "ok" { "success" } else { "error" };
 
@@ -645,6 +912,9 @@ impl CommandFilter {
         }
         if coredump != 0 {
             meta.push(("coredump", coredump.to_string()));
+        }
+        if let Some(msg) = sb_msg_meta {
+            meta.push(("sb_msg", msg));
         }
         self.result_start(kind, None)?;
         self.result_status_close(&meta)
@@ -792,6 +1062,26 @@ struct RunOutcome {
     signal: Option<i32>,
     exit_kind: &'static str,
     exception: Option<String>,
+    detail: Option<String>,
+}
+
+fn sb_exit_kind(code: i32) -> &'static str {
+    match code {
+        -4096 => "sandbox_violation",
+        -4097 => "sandbox_missing_abi",
+        -4099 => "net_missing_abi",
+        _ => "nonzero",
+    }
+}
+
+fn parse_sb_prefix(raw: &[u8]) -> Option<(i32, String)> {
+    if raw.len() < 5 {
+        return None;
+    }
+    let code = i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+    let after = &raw[4..];
+    let nul = after.iter().position(|&b| b == 0)?;
+    Some((code, String::from_utf8_lossy(&after[..nul]).into_owned()))
 }
 
 fn spawn_process_readers(
@@ -921,6 +1211,7 @@ struct SpawnEntry {
     pid: u32,
     child: Child,
     created: Instant,
+    sandboxed: bool,
 }
 
 #[derive(Default)]
@@ -936,7 +1227,13 @@ thread_local! {
         std::cell::RefCell::new(SpawnRegistry::default());
 }
 
-fn spawn_registry_insert(id: Option<String>, name: String, pid: u32, child: Child) {
+fn spawn_registry_insert(
+    id: Option<String>,
+    name: String,
+    pid: u32,
+    child: Child,
+    sandboxed: bool,
+) {
     SPAWN_REGISTRY.with(|cell| {
         let mut reg = cell.borrow_mut();
         let key = reg.next_key;
@@ -955,6 +1252,7 @@ fn spawn_registry_insert(id: Option<String>, name: String, pid: u32, child: Chil
                 pid,
                 child,
                 created: Instant::now(),
+                sandboxed,
             },
         );
     });

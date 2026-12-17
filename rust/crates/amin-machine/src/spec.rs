@@ -61,6 +61,8 @@ pub struct Spec {
     pub name: Option<String>,
     /// `target => ui-dialect`.
     pub ui_dialects: BTreeMap<String, UiDialect>,
+    /// `target => map-dialect`.
+    pub map_dialects: BTreeMap<String, UiDialect>,
     /// Raw spec-declared BSAX vocabulary band LocalNames, in document order —
     /// every element-scoped `<filter element=…>` plus any explicit
     /// `<vocab><name>…</name></vocab>`. Unfiltered here: the codec drops core
@@ -222,6 +224,7 @@ fn collector_to_spec(c: SpecCollector) -> Spec {
         generator: c.generator,
         name: c.name,
         ui_dialects: c.ui_dialects,
+        map_dialects: c.map_dialects,
         vocab: c.vocab_names,
     }
 }
@@ -230,6 +233,7 @@ fn merge_spec(dst: &mut Spec, src: Spec) {
     dst.filters.extend(src.filters);
     dst.vocab.extend(src.vocab);
     dst.ui_dialects.extend(src.ui_dialects);
+    dst.map_dialects.extend(src.map_dialects);
     if src.handler.is_some() { dst.handler = src.handler; }
     if src.log.is_some() { dst.log = src.log; }
     if src.generator.is_some() { dst.generator = src.generator; }
@@ -291,6 +295,7 @@ fn surface(atts: &dyn Attributes) -> BTreeMap<String, String> {
 struct SpecCollector {
     filters: Vec<SpecFilter>,
     ui_dialects: BTreeMap<String, UiDialect>,
+    map_dialects: BTreeMap<String, UiDialect>,
     handler: Option<ClassAttrs>,
     log: Option<ClassAttrs>,
     generator: Option<ClassAttrs>,
@@ -380,13 +385,17 @@ impl ContentHandler for SpecCollector {
                     }
                 }
             }
-            "ui-dialect" => {
+            "ui-dialect" | "map-dialect" => {
                 let target = a.get("target");
                 let class = a.get("class").or_else(|| a.get("name"));
                 if let (Some(t), Some(c)) = (target, class) {
                     if !t.is_empty() && !c.is_empty() {
-                        self.ui_dialects
-                            .insert(t.clone(), UiDialect { class: c.clone() });
+                        let row = UiDialect { class: c.clone() };
+                        if name == "map-dialect" {
+                            self.map_dialects.insert(t.clone(), row);
+                        } else {
+                            self.ui_dialects.insert(t.clone(), row);
+                        }
                     }
                 }
             }

@@ -12,8 +12,13 @@ repository.workspace   = true
 amin-sax.workspace  = true
 bitcache            = { path = "../bitcache" }
 blake3.workspace    = true
+flate2.workspace    = true
 bsax                = { path = "../bsax", default-features = false, features = ["std"] }
 nix.workspace       = true
+rustls              = { workspace = true, features = ["ring", "std", "tls12"] }
+webpki-roots        = "0.26"
+serde_json           = "1"
+sha2.workspace      = true
 thiserror.workspace = true
 
 [lib]

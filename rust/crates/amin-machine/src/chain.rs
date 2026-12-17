@@ -58,6 +58,8 @@ pub struct ChainContext {
     pub mode: String,
     /// The render target (`ui_os`).
     pub ui_os: String,
+    /// The map output dialect (`--out`; `xml` annotates the profile only).
+    pub map_out: String,
     /// The shared `ui:` render context, when a dialect serves the target.
     pub render: Option<Rc<dyn Any>>,
     /// The injected compiled context (for the proxy, the compiled profile).
@@ -86,6 +88,7 @@ impl ChainContext {
             log: None,
             mode: mode.into(),
             ui_os: ui_os.into(),
+            map_out: "xml".to_string(),
             render: None,
             proxy: None,
             late_enable: LateEnable::default(),
@@ -125,12 +128,25 @@ pub fn build_chain(base: Node, ctx: &ChainContext, spec: &Spec) -> Result<Node, 
     let mut head = base;
 
     // The shared `ui:` render context is a declared contract fact
-    // (`<ui-dialect target= class=>`), not a class-name rule. Rust carries no
-    // `ui:` dialect implementations today, so a target yields no render, and
-    // since every `ui:` element filter is target-scoped, no splicing happens
-    // and the subtree passes through untouched — the neutral outcome the spec
-    // intends for `tty`.
-    let render = ctx.render.clone();
+    // (`<ui-dialect target= class=>`). When the caller injects one use it;
+    // otherwise build the built-in target for the run's target.
+    let render = ctx.render.clone().or_else(|| {
+        let d = spec.ui_dialects.get(&ctx.ui_os)?;
+        crate::ui::builtin_target(&ctx.ui_os, Some(&d.class)).map(crate::ui::wrap_render)
+    });
+    // The map dialect is an independent axis (`--out`; xml selects none).
+    // Keep the ui_os fallback so a map-only target passed through the older
+    // single-target context still resolves.
+    let map_render = if let Some(d) = spec.map_dialects.get(&ctx.map_out) {
+        crate::map::builtin_target(&ctx.map_out, Some(&d.class)).map(crate::ui::wrap_render)
+    } else if ctx.map_out == "xml" {
+        spec.map_dialects
+            .get(&ctx.ui_os)
+            .and_then(|d| crate::map::builtin_target(&ctx.ui_os, Some(&d.class)))
+            .map(crate::ui::wrap_render)
+    } else {
+        None
+    };
 
     let mut by_p: BTreeMap<String, Vec<SpecFilter>> = BTreeMap::new();
     let mut cands_by_p: BTreeMap<String, Vec<SpecFilter>> = BTreeMap::new();
@@ -155,7 +171,7 @@ pub fn build_chain(base: Node, ctx: &ChainContext, spec: &Spec) -> Result<Node, 
 
     for position in POSITIONS {
         if let Some(candidates) = cands_by_p.get(position) {
-            let gate = LazyGate::new(head.clone(), ctx, candidates.clone())?;
+            let gate = LazyGate::new(head.clone(), ctx, candidates.clone(), render.clone())?;
             head = Rc::new(RefCell::new(Box::new(gate)));
         }
 
@@ -167,13 +183,22 @@ pub fn build_chain(base: Node, ctx: &ChainContext, spec: &Spec) -> Result<Node, 
                 let Some(ctor) = ctx.registry.constructor(&f.class) else {
                     continue;
                 };
+                let filter_render = if f
+                    .meta
+                    .get("namespace")
+                    .is_some_and(|ns| ns == crate::map::MAP_NS)
+                {
+                    map_render.clone()
+                } else {
+                    render.clone()
+                };
                 let args = FilterArgs {
                     handler: Some(head.clone()),
                     log: ctx.log.clone(),
                     mode: ctx.mode.clone(),
                     name: f.meta.get("name").cloned(),
                     element: f.meta.get("element").cloned(),
-                    render: render.clone(),
+                    render: filter_render,
                     proxy: ctx.proxy.clone(),
                     grant: ctx.grant.clone(),
                     zcap_token: ctx.zcap_token.clone(),

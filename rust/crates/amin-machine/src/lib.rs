@@ -44,13 +44,27 @@ use std::rc::Rc;
 use amin_sax::{Attributes, Locator, SaxError};
 
 pub mod authority;
+pub mod billing;
 pub mod chain;
 pub mod command;
+pub mod cond;
+pub mod content;
+pub mod crypto;
+pub mod fabric;
+pub mod map;
+pub mod profile;
+pub mod sandbox;
+pub mod schedule;
+pub mod spec;
+pub mod storage;
+pub mod ucc;
+pub mod ui;
+pub mod uri;
+pub mod util;
+pub mod zcap;
+pub mod ai;
 mod bsax_front;
 mod gate;
-pub mod spec;
-pub mod uri;
-pub mod zcap;
 
 pub use chain::{build_chain, ChainContext, LateEnable, Machine};
 pub use authority::{AuthorityGate, Domain};
@@ -75,6 +89,20 @@ pub struct RequestScope {
     pub version: u8,
     /// The signed permission list from the verified token.
     pub permissions: Vec<String>,
+    /// Verified tenant id.
+    pub tenant_id: String,
+    /// Maximum spawn redundancy permitted by the token.
+    pub max_redundancy: u8,
+    /// Maximum concurrent VPCs permitted by the token.
+    pub vpc_quota: u32,
+    /// Memory tier ceiling index.
+    pub memory_tier: u8,
+    /// Permitted placement tiers.
+    pub tiers: Vec<String>,
+    /// Permitted placement zones.
+    pub zones: Vec<String>,
+    /// Permitted VPC / netpolicy names.
+    pub netpolicies: Vec<String>,
 }
 
 /// Shared handle to a request's [`RequestScope`].
@@ -185,9 +213,51 @@ impl Registry {
         reg
     }
 
+    /// Every filter class this crate carries (commands, authorities, core
+    /// scopes, UI targets and every self-contained filter).
+    #[must_use]
+    pub fn with_all() -> Self {
+        let mut reg = Self::new();
+        reg.register_all();
+        reg
+    }
+
     /// Register every concrete `Amin::Command::*` filter class.
     pub fn register_commands(&mut self) {
         command::register(self);
+    }
+
+    /// Register every filter class this crate carries.
+    pub fn register_all(&mut self) {
+        self.register_commands();
+        self.register(
+            "Amin::Auth::ZCap",
+            None,
+            Box::new(|a| Box::new(ZCapFilter::new(&a))),
+        );
+        self.register(
+            "Amin::Auth::Egress",
+            None,
+            Box::new(|a| Box::new(AuthorityGate::new(Domain::Egress, &a))),
+        );
+        self.register(
+            "Amin::Filter::UI::Authority",
+            None,
+            Box::new(|a| Box::new(AuthorityGate::new(Domain::Ui, &a))),
+        );
+        sandbox::register(self);
+        fabric::register(self);
+        cond::register(self);
+        profile::register(self);
+        ui::register(self);
+        map::register(self);
+        billing::register(self);
+        storage::register(self);
+        crypto::register(self);
+        ucc::register(self);
+        content::register(self);
+        schedule::register(self);
+        ai::register(self);
     }
 
     /// Declare a filter class. `verb` mirrors the Perl class's `sub name`.
