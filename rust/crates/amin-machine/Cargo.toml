@@ -10,8 +10,10 @@ repository.workspace   = true
 
 [dependencies]
 amin-sax.workspace  = true
-bsax                = { path = "../bsax", default-features = false, features = ["std"] }
 bitcache            = { path = "../bitcache" }
+blake3.workspace    = true
+bsax                = { path = "../bsax", default-features = false, features = ["std"] }
+nix.workspace       = true
 thiserror.workspace = true
 
 [lib]

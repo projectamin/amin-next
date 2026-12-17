@@ -68,7 +68,9 @@ version = "0.1.0"
 dependencies = [
  "amin-sax",
  "bitcache",
+ "blake3",
  "bsax",
+ "nix 0.29.0",
  "thiserror 1.0.69",
 ]
 

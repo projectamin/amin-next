@@ -45,6 +45,7 @@ use amin_sax::{Attributes, Locator, SaxError};
 
 pub mod authority;
 pub mod chain;
+pub mod command;
 mod bsax_front;
 mod gate;
 pub mod spec;
@@ -53,6 +54,7 @@ pub mod zcap;
 
 pub use chain::{build_chain, ChainContext, LateEnable, Machine};
 pub use authority::{AuthorityGate, Domain};
+pub use command::{CommandFilter, CommandSpec, Layout, COMMANDS};
 pub use spec::{ClassAttrs, MachineSpec, Spec, SpecFilter, UiDialect};
 pub use zcap::ZCapFilter;
 
@@ -97,10 +99,16 @@ pub fn node<F: Filter + 'static>(filter: F) -> Node {
 /// no further filter or command executes (the 3.0 shape of amin-legacy's swap
 /// to `Handler::Empty`).
 pub trait Log {
+    /// Record an informational message.
+    fn info(&self, _msg: &str) {}
+    /// Record a successful command.
+    fn success(&self, _msg: &str) {}
     /// Record a warning.
     fn warn(&self, _msg: &str) {}
     /// Record an error.
     fn error(&self, _msg: &str) {}
+    /// Latch a failed command so the machine drains the rest of the run.
+    fn halt(&self, _msg: &str) {}
     /// Whether the run has been aborted by a failed command.
     fn halted(&self) -> bool {
         false
@@ -167,6 +175,19 @@ impl Registry {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The command fleet plus anything registered afterwards.
+    #[must_use]
+    pub fn with_commands() -> Self {
+        let mut reg = Self::new();
+        reg.register_commands();
+        reg
+    }
+
+    /// Register every concrete `Amin::Command::*` filter class.
+    pub fn register_commands(&mut self) {
+        command::register(self);
     }
 
     /// Declare a filter class. `verb` mirrors the Perl class's `sub name`.
